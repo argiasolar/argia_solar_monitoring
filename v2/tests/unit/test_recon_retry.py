@@ -110,7 +110,7 @@ class TestRetryPass:
         monkeypatch.setattr(RS, "psql_rows", psql_rows)
         monkeypatch.setattr(RS, "psql_exec", lambda sql: execd.append(sql))
         monkeypatch.setattr(RS, "reconcile_day",
-                            lambda d, b, dry, frozen=None: reconciled.append((d, frozen)) or 1)
+                            lambda d, b, dry, frozen=None, kwp_by_plant=None: reconciled.append((d, frozen)) or 1)
         calls = {}
 
         def fetch_growatt(plants, portfolio, dates, dates_by_plant=None):

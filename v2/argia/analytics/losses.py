@@ -102,6 +102,7 @@ MIN_IRRADIANCE_WM2 = 20.0
 SLOT_MIN = 5.0
 PEER_AVAIL_MIN = 0.95        # v389: on an estimated-weather day a peer counts when it was this available
 MEASURED_SOURCES = frozenset({"shinemaster", "shinemaster_history"})    # daily_production.irradiance_source
+RECON_FAIL = "FAIL"          # v403: a day whose counters disagree with the vendor beyond doubt
 
 
 # ------------------------------------------------------------ geography
@@ -130,6 +131,20 @@ def weather_measured(source: Optional[str]) -> bool:
     """True when the day's irradiance is a station reading - the plant's own or a neighbour's
     (``proxy:<plant>``). Unknown (old rows, no column) counts as measured: the behaviour before v389."""
     return not source or source in MEASURED_SOURCES or source.startswith("proxy:")   # a neighbour's station
+
+
+def plausible_day(actual: Optional[float], kwp: Optional[float], recon_status: Optional[str] = None) -> bool:
+    """v403: may this plant-day stand as evidence for another plant (a peer) or for the plant's own
+    usual ratios? Not when its energy is more than a plant can make in a day
+    (argia.recon.engine.MAX_DAILY_YIELD_KWH_KWP), and not when the nightly reconciliation FAILED it
+    (its counters and the vendor disagree beyond doubt). Teneria Panamericana 26-29 Nov 2026 (20 MWh a
+    day on 960 kWp) made Taigene's expectation 20,000 kWh and booked MXN 101,746 of losses. Pure."""
+    from argia.recon.engine import MAX_DAILY_YIELD_KWH_KWP
+    if recon_status == RECON_FAIL:
+        return False
+    if actual is not None and kwp and kwp > 0 and actual / kwp > MAX_DAILY_YIELD_KWH_KWP:
+        return False
+    return True
 
 
 def peer_counts(actual: Optional[float], weather_expected: Optional[float], measured: bool,

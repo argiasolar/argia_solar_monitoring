@@ -93,16 +93,35 @@ class DailyRecon:
 BASIS_INV = "inverter_counters"
 BASIS_VENDOR_DAILY = "vendor_plant_daily"
 
+MAX_DAILY_YIELD_KWH_KWP = 8.0
+"""v403: no fixed PV plant in Mexico makes more than this per kWp in a day (fleet maximum since 2025:
+7.4 kWh/kWp; a clear June day on the best plane about 8 kWh/m2 x PR 0.9 = 7.2). A vendor plant-daily
+figure above it is a vendor error, never energy: Teneria Panamericana (GTO3, 960 kWp) 26, 28 and 29 Nov
+2026, the Growatt plant daily said 20,064 / 20,674 / 19,427 kWh while its six inverters' own counters
+said 1,099 / 1,799 / 721 kWh. The v339 "vendor wins when higher" rule raised the day to it, and the
+loss engine, using it as Taigene's peer, booked Taigene MXN 101,746 of losses that never happened."""
+
+
+def implausible_vendor(vendor_daily_kwh: Optional[float], kwp: Optional[float]) -> bool:
+    """v403: True when the vendor plant-daily figure is more than a plant of ``kwp`` can make in a day.
+    Unknown kWp -> False (nothing to judge by). Pure."""
+    return bool(vendor_daily_kwh is not None and kwp and kwp > 0
+                and vendor_daily_kwh / kwp > MAX_DAILY_YIELD_KWH_KWP)
+
 
 def reference_kwh(inverter_counter_kwh: Optional[float],
-                  vendor_daily_kwh: Optional[float]
+                  vendor_daily_kwh: Optional[float],
+                  kwp: Optional[float] = None
                   ) -> tuple[Optional[float], str]:
     """The day's energy reference. v206, Tomasz 2026-09-05: the inverters'
     own eToday registers are the proof; the vendor's plant-daily figure
     (server-side, built from uploaded 5-min data - SLP2 2026-09-04 lost
     145 kWh of a link gap that way) never LOWERS them. v339: the vendor
     plant daily is taken whenever it is HIGHER (the inverters' 0.1 kWh
-    steps lose a little every day). Never lowers. Pure."""
+    steps lose a little every day). Never lowers. v403: a vendor figure the
+    plant cannot have made (``implausible_vendor``) is never the reference. Pure."""
+    if implausible_vendor(vendor_daily_kwh, kwp):
+        vendor_daily_kwh = None
     if inverter_counter_kwh is None and vendor_daily_kwh is None:
         return None, BASIS_NONE
     if inverter_counter_kwh is None:
@@ -121,7 +140,8 @@ def reference_kwh(inverter_counter_kwh: Optional[float],
 def daily_recon(interval_kwh: Optional[float],
                 vendor_daily_kwh: Optional[float],
                 kpi_kwh: Optional[float],
-                completeness_pct: Optional[float]) -> DailyRecon:
+                completeness_pct: Optional[float],
+                kwp: Optional[float] = None) -> DailyRecon:
     """Judge one plant-day. ``interval_kwh`` is Σ of the inverters' own
     eToday counters as we sampled them; the vendor plant-daily figure is
     the cross-check. v206: the inverter counters are the reference - a
@@ -130,7 +150,13 @@ def daily_recon(interval_kwh: Optional[float],
     reference rises to it, never lowers)."""
     notes: List[str] = []
     var = variance_pct(interval_kwh, vendor_daily_kwh)
-    ref, basis = reference_kwh(interval_kwh, vendor_daily_kwh)
+    ref, basis = reference_kwh(interval_kwh, vendor_daily_kwh, kwp)
+    if implausible_vendor(vendor_daily_kwh, kwp):
+        # v403: the vendor's plant figure is impossible - a vendor error, the counters are the day
+        note = (f"vendor plant daily {vendor_daily_kwh:,.1f} kWh = {vendor_daily_kwh / kwp:.1f} kWh/kWp is more than "
+                f"a plant can make ({MAX_DAILY_YIELD_KWH_KWP:g} kWh/kWp) - vendor error, inverter counters kept")
+        return DailyRecon(interval_kwh, vendor_daily_kwh, kpi_kwh, completeness_pct, var, STATUS_FAIL, note,
+                          ref, basis)
 
     if interval_kwh is None and vendor_daily_kwh is None:
         status = STATUS_NO_DATA

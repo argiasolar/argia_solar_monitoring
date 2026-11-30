@@ -96,6 +96,17 @@ def day_quality(d0: dt.date, d1: dt.date) -> Dict[Tuple[str, str], Tuple[bool, O
         f" WHERE prod_date BETWEEN DATE '{d0}' AND DATE '{d1}';")}
 
 
+def recon_status(d0: dt.date, d1: dt.date) -> Dict[Tuple[str, str], str]:
+    """v403: (plant, day) -> the nightly reconciliation status (PASS / REVIEW / FAIL / NO_DATA)."""
+    try:
+        return {(r[0], r[1]): r[2] for r in psql_rows(
+            "SELECT plant_key, prod_date::text, status FROM reconciliation_daily"
+            f" WHERE prod_date BETWEEN DATE '{d0}' AND DATE '{d1}';")}
+    except RuntimeError as e:                    # no table yet: judge by the yield alone
+        LOG.warning("reconciliation_daily unavailable (%s): peers judged by their yield only", str(e)[:120])
+        return {}
+
+
 def tariffs(d0: dt.date, d1: dt.date) -> Dict[Tuple[str, str], float]:
     """(plant, 'YYYY-MM') -> PPA tariff of the month."""
     return {(r[0], f"{int(r[1]):04d}-{int(r[2]):02d}"): float(r[3]) for r in psql_rows(
@@ -153,6 +164,7 @@ def compute(d0: dt.date, d1: dt.date) -> List[L.LossDay]:
     tar, th, sl = tariffs(d0, d1), thermal(d0, d1), slots(d0, d1)
     cnt = counters(d0, d1)
     qual = day_quality(c0, d1)                  # v389
+    rstat = recon_status(c0, d1)                # v403
 
     def measured(k, day):
         return qual.get((k, day), (True, None))[0]
@@ -161,15 +173,19 @@ def compute(d0: dt.date, d1: dt.date) -> List[L.LossDay]:
         e, _ = prod.get((k, day), (None, None))
         return (e / P[k]["kwp"]) if (e is not None and P[k]["kwp"]) else None
 
+    def plausible(k, day):
+        # v403: an impossible day (vendor error, FAILed reconciliation) is evidence for nothing
+        return L.plausible_day(prod.get((k, day), (None, None))[0], P[k]["kwp"], rstat.get((k, day)))
+
     def is_healthy(k, day):
         # v389: an estimated-sun day says nothing about a plant's usual ratios
         e, x = prod.get((k, day), (None, None))
-        return measured(k, day) and L.healthy(e, x)
+        return measured(k, day) and L.healthy(e, x) and plausible(k, day)
 
     def peer_ok(p, day):
         e, x = prod.get((p, day), (None, None))
         m, av = qual.get((p, day), (True, None))
-        return L.peer_counts(e, x, m, av)
+        return L.peer_counts(e, x, m, av) and plausible(p, day)
 
     def healthy_peer_yields(k, day):
         # v389: a peer whose sun that day is only estimated is judged by its availability, not the estimate

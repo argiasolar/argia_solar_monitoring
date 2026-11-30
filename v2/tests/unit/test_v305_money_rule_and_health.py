@@ -179,7 +179,7 @@ class TestReconciliationOfLostConnection:
     def test_the_job_reads_the_catch_up_from_loss_daily(self):
         src = (V2 / "scripts/recon_snapshot.py").read_text(encoding="utf-8")
         assert "catchup = lifetime_catchup(date_iso)" in src
-        assert "E.with_lifetime_catchup(E.daily_recon(ikwh, vendor_daily, kpi, completeness)" in src
+        assert "E.with_lifetime_catchup(E.daily_recon(ikwh, vendor_daily, kpi, completeness," in src  # v403: + kWp
 
 
 # ------------------------------------------------------ server health

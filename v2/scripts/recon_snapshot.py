@@ -283,11 +283,13 @@ def closed_plant_months(dates: List[str]) -> Set[Tuple[str, str]]:
 
 def reconcile_day(date_iso: str, brand_by_plant: Dict[str, str],
                   dry_run: bool,
-                  frozen: Optional[Set[Tuple[str, str]]] = None) -> int:
+                  frozen: Optional[Set[Tuple[str, str]]] = None,
+                  kwp_by_plant: Optional[Dict[str, float]] = None) -> int:
     """(Re)compute reconciliation_daily for one date. Returns row count.
     ``frozen`` = closed plant-months: their KPI rows are never healed
     (the recon row is still recomputed - it is a check, not billing)."""
     frozen = frozen or set()
+    kwp_by_plant = kwp_by_plant or {}
     interval = interval_by_plant(date_iso)
     stored = stored_daily(date_iso)
     coverage = inverter_coverage(date_iso)
@@ -307,7 +309,8 @@ def reconcile_day(date_iso: str, brand_by_plant: Dict[str, str],
             LOG.info("recon %s %s: %d/%d configured inverters reported"
                      " - completeness scaled to %s", date_iso, pk,
                      rep, conf, completeness)
-        r = E.with_lifetime_catchup(E.daily_recon(ikwh, vendor_daily, kpi, completeness),
+        r = E.with_lifetime_catchup(E.daily_recon(ikwh, vendor_daily, kpi, completeness,
+                                                  kwp_by_plant.get(pk)),          # v403: plausibility
                                     catchup.get(pk))     # v305: lost connection only
         LOG.info("recon %s %s: %s (%s)", date_iso, pk, r.status, r.note)
         # Self-heal (v206): a KPI day missing or below the day's REFERENCE
@@ -476,7 +479,8 @@ def retry_pass(active, portfolio, brand_by_plant: Dict[str, str],
         psql_exec(sql)
     total = 0
     for d in sorted({d for _pk, d in pairs}):
-        total += reconcile_day(d, brand_by_plant, dry_run, frozen=frozen)
+        total += reconcile_day(d, brand_by_plant, dry_run, frozen=frozen,
+                               kwp_by_plant={p.plant_key: getattr(p, "kwp_dc", None) for p in active})
     return total
 
 
@@ -574,7 +578,8 @@ def main(argv=None) -> int:
     dates = recon_dates(base, args.days_back, now_mx().hour)
     frozen = closed_plant_months(dates)
     for d in dates:
-        total += reconcile_day(d, brand_by_plant, args.dry_run, frozen=frozen)
+        total += reconcile_day(d, brand_by_plant, args.dry_run, frozen=frozen,
+                               kwp_by_plant={p.plant_key: getattr(p, "kwp_dc", None) for p in active})
 
     # v212: go back over the open window and re-fetch what the vendor
     # has for the days that still reconcile badly because of our gap

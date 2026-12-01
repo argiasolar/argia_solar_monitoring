@@ -581,13 +581,19 @@ def loss_cells(pk, dd, e, xx):
 # month of expectation (the Sep-2026 outage made that failure visible:
 # Sep 1 was vendor-backfilled without an expected value and the whole
 # column read ' - ' / a full-vs-partial ratio).
+# v408 (Tomasz, 1 Dec 2026: "make sure we are consistent through the whole portal"): the month is the month
+# of the LAST CLOSED DAY, as on the report overview - on the 1st that is the finished month, not an empty
+# "0.0 of 0.0 MWh" for a month without a closed day yet. MTD_TITLE names it once it is complete.
+from argia.report import fleet_months as FM          # noqa: E402
+MTD_LAST_DAY = max((d for rows_ in DAILY.values() for d, _e, _x in rows_ if d <= TODAY), default=TODAY)
+MTD_TITLE = FM.month_title(MTD_LAST_DAY, "Month to date", "Mes a la fecha")
 MTD = {}          # plant -> {'prod', 'exp', 'pm'}
-_month = TODAY[:7]
+_month = MTD_LAST_DAY[:7]
 for pk, rows_ in DAILY.items():
     prod = exp = pm = 0.0
     have_exp = False
     for d, e, x in rows_:
-        if d[:7] != _month:
+        if d[:7] != _month or d > MTD_LAST_DAY:
             continue
         prod += e
         if x is not None and x > 0:

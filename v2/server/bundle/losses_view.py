@@ -75,6 +75,15 @@ def money(v: Optional[float]) -> str:
     return "-" if v is None else f"${v:,.0f}"
 
 
+def period_labels(today: dt.date):
+    """v408: PERIODS with the month named once yesterday closed it ('Nov 2026', never "This month" for a
+    finished month). Pure."""
+    y = today - dt.timedelta(days=1)
+    if (y + dt.timedelta(days=1)).day != 1:
+        return PERIODS
+    return tuple((p, y.strftime("%b %Y"), y.strftime("%m/%Y")) if p == "mtd" else (p, en, es) for p, en, es in PERIODS)
+
+
 def period_rows(rows: List[dict], period: str, today: dt.date) -> List[dict]:
     y = today - dt.timedelta(days=1)
     start = {"1d": y, "7d": y - dt.timedelta(days=6), "30d": y - dt.timedelta(days=29),
@@ -246,18 +255,21 @@ def render(rows: List[dict], plants: Dict[str, dict], today: dt.date, name: Call
     if not rows:
         return (f'<div class="card"><p>{t("No loss figures yet: the nightly calculation has not run.", "Aún no hay cifras de pérdidas: el cálculo nocturno no ha corrido.")}</p></div>')
     tiles = []
-    for p, en, es in PERIODS:
+    periods = period_labels(today)                      # v408
+    fixed = {x[1] for x in PERIODS} | {x[2] for x in PERIODS}
+    for p, en, es in periods:
         s = sums([r for r in period_rows(rows, p, today)
                   if plants.get(r["plant_key"], {}).get("portfolio") == "PPA"])
-        tiles.append(tile(f"Lost, {en.lower()}", f"Perdido, {es.lower()}", money(s["lost_mxn"]) + " <span class=unit>MXN</span>",
+        en_l, es_l = (en.lower(), es.lower()) if en in fixed else (en, es)      # a month name keeps its capital
+        tiles.append(tile(f"Lost, {en_l}", f"Perdido, {es_l}", money(s["lost_mxn"]) + " <span class=unit>MXN</span>",
                           f"{s['lost']:,.0f} kWh, PPA plants", f"{s['lost']:,.0f} kWh, plantas PPA"))
     buttons = "".join(
         f'<button class="btn2 lossbtn{" on" if i == 0 else ""}" data-p="{p}" onclick="lossPeriod(\'{p}\')">{t(en, es)}</button>'
-        for i, (p, en, es) in enumerate(PERIODS))
+        for i, (p, en, es) in enumerate(periods))
     tables = "".join(
         f'<div class="lossp" data-p="{p}"{"" if i == 0 else " hidden"}>'
         f'{plant_table(period_rows(rows, p, today), plants, name, link)}</div>'
-        for i, (p, _, _) in enumerate(PERIODS))
+        for i, (p, _, _) in enumerate(periods))
     by_plant: Dict[str, List[dict]] = {}
     for r in period_rows(rows, "30d", today):
         by_plant.setdefault(r["plant_key"], []).append(r)

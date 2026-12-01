@@ -1,0 +1,6 @@
+[Unit]
+Description=ARGIA portal and month-end watch (pages fresh and consistent, month closed, invoices issued)
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/root/argia_v2/v2/pi/run_job.sh portal-check portal_check.py

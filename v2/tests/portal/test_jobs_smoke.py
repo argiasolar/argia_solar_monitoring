@@ -56,6 +56,8 @@ JOBS = [
     ("ticket_weekly", ["--dry-run"], r"would mail ops@example\.invalid: \[ARGIA\] .* - 2 open maintenance tickets"),
     # v374: the PPA monthly report - every month's page and Excel from the test database (PDFs need Chromium)
     ("ppa_monthly_gen", ["{tmp}", "--store", "{tmp}/store", "--no-pdf"], r"ppa_monthly_gen: \{'months': [1-9]\d*"),
+    # v408: the portal and month-end watch, read-only (--print: no report written)
+    ("portal_check", ["--print"], r"MX: data through \d{4}-\d{2}-\d{2}, \d+ pages, \d+ finding\(s\)"),
     ("server_sbom", ["--out", "{tmp}/sbom.json"], r"SBOM: [1-9]\d* components \(\d+ Debian packages, [1-9]\d* Python distributions\)"),   # v324
 ]
 

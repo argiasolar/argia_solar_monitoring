@@ -523,7 +523,7 @@ class TestServerWatchesThePi:
         s = M.pi_summary(self.status())
         assert s["backup"]["age_h"] == 10.0 and s["cron_lines"] == 2 and M.pi_summary(None) is None
         src = (V2 / "scripts/alert_mailer.py").read_text(encoding="utf-8")
-        assert 'health["pi"] = monitor.pi_summary(pi_status)' in src and "+ monitor.pi_alerts(pi_status, now))" in src
+        assert 'health["pi"] = monitor.pi_summary(pi_status)' in src and "+ monitor.pi_alerts(pi_status, now)" in src
 
     def test_mail_hook_only_for_what_the_server_cannot_say_itself(self, monkeypatch, tmp_path):
         calls = []

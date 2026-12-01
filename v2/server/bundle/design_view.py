@@ -96,8 +96,11 @@ def periods(today: dt.date) -> List[Tuple[str, str, str, dt.date, dt.date]]:
     y = today - dt.timedelta(days=1)
     m0 = y.replace(day=1)
     pm_last = m0 - dt.timedelta(days=1)
+    # v408: on the 1st yesterday closes the month - it is named, never "This month" (FM.month_title)
+    mtd_en, mtd_es = (m0.strftime("%b %Y"), m0.strftime("%m/%Y")) if (y + dt.timedelta(days=1)).day == 1 \
+        else ("This month", "Este mes")
     return [("30d", "Last 30 days", "Últimos 30 días", y - dt.timedelta(days=29), y),
-            ("mtd", "This month", "Este mes", m0, y),
+            ("mtd", mtd_en, mtd_es, m0, y),
             ("pm", pm_last.strftime("%b %Y"), pm_last.strftime("%m/%Y"), pm_last.replace(day=1), pm_last),
             ("ytd", "Year to date", "Año en curso", y.replace(month=1, day=1), y)]
 

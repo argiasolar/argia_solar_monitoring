@@ -52,3 +52,30 @@ def year_columns(asof_iso: str, keys: Iterable[str], monthly_kwh: Dict[Tuple[str
             pairs.append((m, sum(expected(k, m) for k in live)))
             flags.append(True)
     return pairs, flags, cur_exp, silent
+
+
+# ------------------------------------------------------------------ v408: one month rule for every page
+MONTHS_EN = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+             "November", "December")
+MONTHS_ES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+             "noviembre", "diciembre")
+
+
+def month_name(ym: str, es: bool = False) -> str:
+    """'2026-11' -> 'November 2026' / 'noviembre 2026'."""
+    return f"{(MONTHS_ES if es else MONTHS_EN)[int(ym[5:7]) - 1]} {ym[:4]}"
+
+
+def month_of(last_closed_iso: str) -> Tuple[str, bool]:
+    """The month a page reports on: the month of the last closed day, and whether it is complete."""
+    return last_closed_iso[:7], month_complete(last_closed_iso)
+
+
+def month_title(last_closed_iso: str, running_en: str = "This month", running_es: str = "Este mes"
+                ) -> Tuple[str, str]:
+    """The label of a 'this month' figure: the running wording inside a month, the month's own name once its
+    last day is closed ('November 2026 · complete') - never 'This month' for a finished month (v406/v408)."""
+    ym, done = month_of(last_closed_iso)
+    if not done:
+        return running_en, running_es
+    return f"{month_name(ym)} · complete", f"{month_name(ym, es=True)} · completo"

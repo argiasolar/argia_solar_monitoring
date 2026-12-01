@@ -395,7 +395,8 @@ MONITORING_UNITS = (
     "argia-telemetry", "argia-telemetry-se", "argia-alerts-snap", "argia-alerts-daily",
     "argia-kpi", "argia-recon", "argia-portal-gen", "argia-dailyperf", "argia-dash-update",
     "argia-report-am", "argia-report-pm", "argia-thermal", "argia-strings", "argia-satcheck",
-    "argia-drift", "argia-dbdump", "argia-ticket-mail", "argia-ticket-weekly")
+    "argia-drift", "argia-dbdump", "argia-ticket-mail", "argia-ticket-weekly",
+    "argia-portal-check")                       # v408
 """The solar-monitoring chain: collection -> KPI/reconciliation -> alerts
 -> portal, reports and mails, its backup and tickets. NOT here (not the
 monitoring's job, Tomasz 2026-10-04): the Google Drive archive and finance
@@ -416,7 +417,35 @@ def in_scope(key: str) -> bool:
     mailed)? Pure."""
     if key.startswith("unit-failed:"):
         return key.split(":", 1)[1].replace(".service", "") in MONITORING_UNITS
-    return key in ("postgres-down", "disk-full", "telemetry-stale", "pi-silent", "pi-backup-stale")
+    if key.startswith(PORTAL_SCOPE_PREFIXES):
+        return True                                  # v408: the month end (argia.alerts.portal_check)
+    return key in ("postgres-down", "disk-full", "telemetry-stale", "pi-silent", "pi-backup-stale",
+                   "daily-close-late", "portal-stale", "portal-check-stale")
+
+
+PORTAL_SCOPE_PREFIXES = ("month-close-missing:", "invoices-missing:", "invoices-held:", "invoice-vs-table:")
+PORTAL_CHECK_MAX_AGE_H = 1.5
+"""v408: scripts/portal_check.py runs every 30 min; a report older than this means the watch itself is dead."""
+
+
+def portal_alerts(report: Optional[dict], now: Optional[dt.datetime] = None) -> List[Alert]:
+    """v408: the portal and month-end watch's findings as alerts, plus a CRITICAL when the watch has not run -
+    a dead check must never pass for a clean portal. Pure."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    age_h = None
+    if report:
+        try:
+            gen = dt.datetime.strptime(report.get("generated_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+            age_h = (now - gen).total_seconds() / 3600.0
+        except ValueError:
+            age_h = None
+    if age_h is None or age_h > PORTAL_CHECK_MAX_AGE_H:
+        return [Alert("portal-check-stale", SEV_CRIT, "portal check has not run",
+                      "No fresh /root/argia_logs/portal_check_latest.json "
+                      f"({'missing or unreadable' if age_h is None else f'{age_h:.1f} h old'}) - argia-portal-check "
+                      "is not running, so nobody verifies the portal, the month close and the invoices.")]
+    return [Alert(f["key"], f["severity"], f["title"], f.get("detail", "")) for f in report.get("findings") or []
+            if f.get("key") and f.get("severity") in (SEV_CRIT, SEV_WARN)]
 
 
 def telemetry_alerts(newest_age_min: Optional[float], now_mx: dt.datetime) -> List[Alert]:

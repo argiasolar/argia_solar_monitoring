@@ -217,7 +217,10 @@ def generate(ctx: PM.Context, outroot: str, store: str, today: str, only: Option
     if not first:
         LOG.warning("no PPA production data: nothing to report")
         return {"months": 0}
-    months = PM.month_range(first, today[:7])
+    # v408: a month gets its page once it has a closed day - on the 1st there is none, and the page said
+    # "December 2026 so far: the PPA portfolio delivered 0"
+    last_closed = (dt.date.fromisoformat(today) - dt.timedelta(days=1)).isoformat()
+    months = PM.month_range(first, last_closed[:7])
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     stats = {"months": 0, "rendered": 0, "published": 0}
     cards = []

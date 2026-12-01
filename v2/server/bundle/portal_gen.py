@@ -448,6 +448,12 @@ def monitoring_design():
                     body, 'design')
 
 
+LEGACY_ROOT = (('financial', '/report/financial/', 'Financial', 'Financiero'),
+               ('capex', '/report/capex/', 'CAPEX', 'CAPEX'),
+               ('portfolio', '/map/', 'Map', 'Mapa'))
+"""v408: pre-v214 root sections -> where they live now (the same targets as the retired report host)."""
+
+
 def mon_wrap(title_en, title_es, kicker_en, kicker_es, body, on, buttons=''):
     """A monitoring_gen page body (skin='portal') under the portal chrome."""
     head = (f'<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:12px">'
@@ -544,7 +550,7 @@ def kpi_row(keys, label_en, label_es):
  {tile("Energy today", "Energía hoy", f"{fmt(energy / 1000, 1)} <span class=unit>MWh</span>", "interval telemetry", "telemetría")}
  {tile("Performance · PR 30 d", "Desempeño · PR 30 d", fmt(pr, 3), "kWp-weighted · ≥0.75 green · ≥0.65 amber", "ponderado por kWp · ≥0.75 verde · ≥0.65 ámbar", tone=prt)}
  {tile("Availability · 30 d", "Disponibilidad · 30 d", (fmt(100 * av, 1) + "%") if av is not None else " - ", "≥98% green · ≥95% amber (IEC 63019)", "≥98% verde · ≥95% ámbar (IEC 63019)", tone=avt)}
- {tile("Month to date", "Mes a la fecha", (fmt(pct) + "%") if pct is not None else " - ", f"{fmt(mtd_p / 1000, 1)} of {fmt(mtd_e / 1000, 1)} MWh expected", f"{fmt(mtd_p / 1000, 1)} de {fmt(mtd_e / 1000, 1)} MWh esperados", tone=("" if pct is None else "good" if pct >= 90 else "warn" if pct >= 70 else "bad"))}
+ {tile(MG.MTD_TITLE[0], MG.MTD_TITLE[1], (fmt(pct) + "%") if pct is not None else " - ", f"{fmt(mtd_p / 1000, 1)} of {fmt(mtd_e / 1000, 1)} MWh expected", f"{fmt(mtd_p / 1000, 1)} de {fmt(mtd_e / 1000, 1)} MWh esperados", tone=("" if pct is None else "good" if pct >= 90 else "warn" if pct >= 70 else "bad"))}
 </div>'''
 
 
@@ -783,6 +789,13 @@ def main():
         for d in MG.DATES:
             if d != MG.TODAY:
                 write(f'monitoring/{C.slug(k)}/d/{d}.html', monitoring_plant(k, d)); n += 1
+    # v408: the pre-v214 root addresses (/gto1/, /capex/, /financial/, /portfolio/) still held frozen copies of
+    # 6 Nov / 6 Sep behind the login - an old bookmark showed stale numbers. They are redirects now, rewritten
+    # every run like the code aliases above (the retired report host already redirects the same paths).
+    for k in PPA + CAPEX:
+        write(f'{k.lower()}/index.html', C.redirect_page(f'/report/{C.slug(k)}/', name(k), name(k))); n += 1
+    for old, to, en, es in LEGACY_ROOT:
+        write(f'{old}/index.html', C.redirect_page(to, en, es)); n += 1
     write('engine/index.html', C.redirect_page(C.ENGINE_URL, 'Engine', 'Engine')); n += 1
     write('ags/index.html', C.redirect_page(C.AGS_URL, 'ARGIA Golden Standard', 'ARGIA Golden Standard')); n += 1
     # v268: the phone app - a failure here must never cost the rest of the portal

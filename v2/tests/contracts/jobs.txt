@@ -32,6 +32,7 @@ argia-meter  |  *-*-* *:02/15:00 America/Mexico_City  |  meter_collect.py
 argia-mrp-alarms  |  *:3/5  |  prologis_app.py
 argia-mrp-scan  |  *:4/5  |  prologis_app.py
 argia-mrp  |  (service)  |  prologis_app.py
+argia-portal-check  |  *-*-* *:02/30:00  |  portal_check.py
 argia-portal-gen  |  *:0/5  |  portal_gen.py
 argia-ppa-monthly  |  *-*-* 07:40:00 America/Mexico_City  |  ppa_monthly_gen.py
 argia-prologis-alarms  |  *:2/5  |  prologis_app.py

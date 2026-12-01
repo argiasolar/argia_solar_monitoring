@@ -192,6 +192,19 @@ def persist(active: List[monitor.Alert], sent_keys: List[str],
 DRIFT_JSON = "/root/argia_logs/drift_latest.json"
 
 
+PORTAL_CHECK_JSON = os.environ.get("ARGIA_PORTAL_CHECK_JSON", "/root/argia_logs/portal_check_latest.json")
+
+
+def gather_portal_check() -> Optional[dict]:
+    """v408: scripts/portal_check.py's last report (None when missing or unreadable)."""
+    import json
+    try:
+        with open(PORTAL_CHECK_JSON, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def gather_drift() -> Optional[dict]:
     """The nightly drift_check report, or None when it does not exist."""
     import json
@@ -277,7 +290,8 @@ def main(argv=None) -> int:
               + monitor.cfe_alerts(gather_cfe_status(),
                                    today=now_mx.date())
               + monitor.drift_alerts(gather_drift(), now=now)
-              + monitor.pi_alerts(pi_status, now))
+              + monitor.pi_alerts(pi_status, now)
+              + monitor.portal_alerts(gather_portal_check(), now))      # v408
     state, _sev_by_key = load_state()
     active_keys = {a.key for a in active}
     recovered = [k for k, st in sorted(state.items()) if st[1] and k not in active_keys]

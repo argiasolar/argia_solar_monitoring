@@ -1,0 +1,7 @@
+[Unit]
+Description=ARGIA portal and month-end watch, every 30 min before the health job
+[Timer]
+OnCalendar=*-*-* *:02/30:00
+Persistent=true
+[Install]
+WantedBy=timers.target

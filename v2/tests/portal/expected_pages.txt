@@ -5,10 +5,17 @@ app/index.html
 app/manifest.webmanifest
 app/sw.js
 apple-touch-icon.png
+capex/index.html
 engine/index.html
+financial/index.html
+gto1/index.html
+gto2/index.html
 index.html
 logged-out.html
 map/index.html
+mex1/index.html
+mex2/index.html
+mex3/index.html
 monitoring/budenheim/d/<date>.html
 monitoring/budenheim/index.html
 monitoring/capex/index.html
@@ -50,7 +57,11 @@ monitoring/tetra-pak/d/<date>.html
 monitoring/tetra-pak/index.html
 monitoring/vitalmex/d/<date>.html
 monitoring/vitalmex/index.html
+nl1/index.html
+nl2/index.html
 no-access.html
+portfolio/index.html
+qro1/index.html
 report/budenheim/index.html
 report/capex/index.html
 report/financial/index.html
@@ -79,3 +90,6 @@ report/taigene/index.html
 report/tam1/index.html
 report/tetra-pak/index.html
 report/vitalmex/index.html
+slp1/index.html
+slp2/index.html
+tam1/index.html

@@ -16,6 +16,7 @@ argia-dbdump  |  *-*-* 03:30:00  |  db_backup.sh
 argia-demo-annexes  |  *-*-* 07:40:00 America/Mexico_City  |  demo_annexes.py
 argia-demo-gen  |  *:2/5  |  demo_gen.py
 argia-drift  |  *-*-* 06:30:00 America/Mexico_City  |  drift_check.py
+argia-engine-probe  |  *-*-* *:01/5:00  |  engine_probe.py
 argia-fin-drive  |  *-*-* 12:20:00  |  fin_drive_ingest.py
 argia-fin-savio  |  *-*-* 12:40:00  |  fin_savio_recon.py
 argia-fin  |  (service)  |  fin_app.py

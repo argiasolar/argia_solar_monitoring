@@ -396,7 +396,8 @@ MONITORING_UNITS = (
     "argia-kpi", "argia-recon", "argia-portal-gen", "argia-dailyperf", "argia-dash-update",
     "argia-report-am", "argia-report-pm", "argia-thermal", "argia-strings", "argia-satcheck",
     "argia-drift", "argia-dbdump", "argia-ticket-mail", "argia-ticket-weekly",
-    "argia-portal-check")                       # v408
+    "argia-portal-check",                       # v408
+    "argia-engine-probe")                       # v409: the probe JOB (a dead watch must be seen); the engine itself is not a unit here
 """The solar-monitoring chain: collection -> KPI/reconciliation -> alerts
 -> portal, reports and mails, its backup and tickets. NOT here (not the
 monitoring's job, Tomasz 2026-10-04): the Google Drive archive and finance

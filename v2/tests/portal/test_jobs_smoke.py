@@ -58,6 +58,10 @@ JOBS = [
     ("ppa_monthly_gen", ["{tmp}", "--store", "{tmp}/store", "--no-pdf"], r"ppa_monthly_gen: \{'months': [1-9]\d*"),
     # v408: the portal and month-end watch, read-only (--print: no report written)
     ("portal_check", ["--print"], r"MX: data through \d{4}-\d{2}-\d{2}, \d+ pages, \d+ finding\(s\)"),
+    # v409: the engine probe against a dead port on this machine (never the live engine): the whole path, in dry-run
+    ("engine_probe", ["--dry-run", "--threshold", "1", "--timeout", "3", "--state", "{tmp}/engine_probe.json",
+                      "--engine-url", "http://127.0.0.1:9/health", "--offer-url", "http://127.0.0.1:9/"],
+     r"\[dry-run\] would send CRITICAL to the administrator"),
     ("server_sbom", ["--out", "{tmp}/sbom.json"], r"SBOM: [1-9]\d* components \(\d+ Debian packages, [1-9]\d* Python distributions\)"),   # v324
 ]
 

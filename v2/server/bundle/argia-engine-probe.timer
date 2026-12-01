@@ -1,0 +1,7 @@
+[Unit]
+Description=ARGIA offer engine probe, every 5 min
+[Timer]
+OnCalendar=*-*-* *:01/5:00
+Persistent=false
+[Install]
+WantedBy=timers.target

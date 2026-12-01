@@ -28,6 +28,7 @@ from typing import Dict, Optional, Tuple
 from argia.core.config import load_portfolio
 from argia.core.sheets import open_sheets
 from argia.recon import backfill as B
+from argia.recon import engine as E
 from argia.recon import counters as C
 from argia.store import pg_mirror
 from argia.store.pgq import psql_exec, psql_rows
@@ -204,6 +205,12 @@ def main(argv=None) -> int:
             v = vendor.get((p.plant_key, d))
             k = kpi.get((p.plant_key, d))
             cls, delta = B.classify_day(k, v)
+            # v405: the vendor's day wins whenever higher, also below 1 % (as the nightly heal since v404) ...
+            if cls == B.CLASS_OK and k is not None and v is not None and v - k >= B.MIN_RAISE_KWH:
+                cls = B.CLASS_UNDER
+            # ... unless the plant cannot have made it (v403 cap)
+            if cls in (B.CLASS_MISSING, B.CLASS_UNDER) and E.implausible_vendor(v, getattr(p, "kwp_dc", None)):
+                cls = "IMPLAUSIBLE"
             counts[cls] = counts.get(cls, 0) + 1
             if cls != B.CLASS_OK:
                 LOG.info("%-6s %-11s %10s %10s %8s  %s", p.plant_key, d,

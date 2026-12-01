@@ -192,6 +192,7 @@ class TestWiring:
         monkeypatch.setattr(RS, "stored_daily", lambda d: {"GTO1": (1000.0, 500.0)})
         monkeypatch.setattr(RS, "inverter_coverage", lambda d: {"GTO1": (4, 4)})
         monkeypatch.setattr(RS, "lifetime_catchup", lambda d: {})          # v305: hermetic (the laptop has no psql)
+        monkeypatch.setattr(RS, "plant_kwp", lambda: {"GTO1": 818.33})    # v405: same
         monkeypatch.setattr(RS, "psql_exec", lambda sql: execd.append(sql))
         RS.reconcile_day("2026-08-30", {"GTO1": "GROWATT"}, dry_run=False,
                          frozen={("GTO1", "2026-08")})

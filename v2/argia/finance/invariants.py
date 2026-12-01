@@ -37,11 +37,22 @@ from argia.finance.annex import A_DEEMED, A_MEASURED, annual_rollup, rollup_mont
 
 KWH_TOL = 0.05
 """The annex shows kWh to one decimal: anything above 0.05 is a real difference."""
+EPS = 1e-6
+"""v405: a difference AT a tolerance is inside it - SAG October 2026: 57,788.25 kWh shows as 57,788.2 on the
+annex (one decimal), 0.05 apart, and float arithmetic made it 0.0500000000029 and held the November invoice."""
+
 MXN_TOL = 0.005
 """Pesos are rounded once, to the centavo: any difference of a centavo is real."""
 TABLE_TOL_KWH = 2.0
 """Daily table vs billed month: the vendors' own daily rounding (same value
 as argia.recon.engine.DAILY_TABLE_TOL_KWH)."""
+
+
+def _over(diff: float, tol: float) -> bool:
+    """v405: beyond the tolerance by more than float noise. Pure."""
+    return abs(diff) > tol + EPS
+
+
 MAX_YIELD_KWH_PER_KWP = 9.0
 """A rooftop in Mexico peaks around 7 kWh/kWp on a clear day; 9 is
 physically out of reach. Above it the day is a counter glitch."""
@@ -135,7 +146,7 @@ def check_annex(payload: Dict, ym: str, kwp: Optional[float] = None) -> List[Vio
     rows = annual_rollup(payload)
     year_total = sum(x["billable_kwh"] or 0 for x in rows)
     ytd = sum(x["billable_kwh"] or 0 for x in rows if x["ym"] <= ym)
-    if abs(year_total - ytd) > KWH_TOL:
+    if _over(year_total - ytd, KWH_TOL):
         out.append(Violation("YEAR", f"January-December {year_total:,.1f} kWh but year to date {ytd:,.1f} kWh"))
     return out
 
@@ -160,12 +171,12 @@ def check_books(ym: str, payload: Dict, close: Optional[Dict],
         produced, tol, src = float(h["kwh"]), KWH_TOL, "register"
     else:
         produced, tol, src = float(r["measured_kwh"] or 0.0), TABLE_TOL_KWH, "daily records"
-    if close and close.get("kwh") is not None and abs(produced - close["kwh"]) > tol:
+    if close and close.get("kwh") is not None and _over(produced - close["kwh"], tol):
         out.append(Violation("CLOSE", f"invoiced {produced:,.3f} kWh ({src}) but the closed month is "
                                       f"{close['kwh']:,.3f} ({produced - close['kwh']:+,.3f})"))
     if daily_days < days_in:
         out.append(Violation("TABLE", f"the daily table has {daily_days}/{days_in} days"))
-    if daily_sum_kwh is None or abs(daily_sum_kwh - produced) > TABLE_TOL_KWH:
+    if daily_sum_kwh is None or _over(daily_sum_kwh - produced, TABLE_TOL_KWH):
         out.append(Violation("TABLE", "the daily table adds up to "
                                       + ("nothing" if daily_sum_kwh is None else f"{daily_sum_kwh:,.3f} kWh")
                                       + f", invoiced {produced:,.3f}"))
@@ -174,7 +185,7 @@ def check_books(ym: str, payload: Dict, close: Optional[Dict],
         days_deemed = round(sum((a[A_DEEMED] or 0.0) for d, a in zip(payload.get("days") or [], payload.get("atoms") or [])
                                 if str(d)[:7] == ym), 1)
         invoiced = float(h.get("penalty") or 0.0)
-        if abs(days_deemed - invoiced) > KWH_TOL:
+        if _over(days_deemed - invoiced, KWH_TOL):
             out.append(Violation("DEEMED", f"the days carry {days_deemed:,.1f} kWh compensated, the invoice "
                                            f"{invoiced:,.1f} - run invoice_reissue.py --month {ym}"))
     for m, row in sorted((payload.get("history") or {}).items()):
@@ -182,7 +193,7 @@ def check_books(ym: str, payload: Dict, close: Optional[Dict],
             continue
         rm = rollup_month(payload, m)
         want = float(row["kwh"]) + float(row.get("penalty") or 0.0)
-        if abs((rm["billable_kwh"] or 0) - want) > KWH_TOL or (
+        if _over((rm["billable_kwh"] or 0) - want, KWH_TOL) or (
                 row.get("income") is not None and abs((rm["amount_mxn"] or 0) - float(row["income"])) > MXN_TOL):
             out.append(Violation("PRIOR", f"{m}: annex {rm['billable_kwh']:,.1f} kWh / MXN {rm['amount_mxn']}, "
                                           f"invoiced {want:,.3f} kWh / MXN {row.get('income')}"))

@@ -264,6 +264,18 @@ def inverter_coverage(date_iso: str) -> Dict[str, Tuple[int, int]]:
     return out
 
 
+def plant_kwp() -> Dict[str, float]:
+    """{plant: kWp DC} from the plant table - v405: every caller of reconcile_day gets the plausibility cap,
+    not only this job (recon_backfill called it without the kWp on 1 Dec 2026 and raised Teneria Panamericana
+    back to the impossible 20 MWh days v403 had removed)."""
+    out: Dict[str, float] = {}
+    for r in psql_rows("SELECT plant_key, kwp_dc FROM plant;"):
+        v = _f(r[1]) if len(r) >= 2 else None
+        if v:
+            out[r[0]] = v
+    return out
+
+
 def closed_plant_months(dates: List[str]) -> Set[Tuple[str, str]]:
     """{(plant_key, 'YYYY-MM')} with a closed monthly close among the
     months the dates touch - frozen for every heal (v212)."""
@@ -289,7 +301,12 @@ def reconcile_day(date_iso: str, brand_by_plant: Dict[str, str],
     ``frozen`` = closed plant-months: their KPI rows are never healed
     (the recon row is still recomputed - it is a check, not billing)."""
     frozen = frozen or set()
-    kwp_by_plant = kwp_by_plant or {}
+    if not kwp_by_plant:
+        try:
+            kwp_by_plant = plant_kwp()
+        except Exception as e:             # noqa: BLE001 - the cap is a guard; the day is still reconciled
+            LOG.warning("plant kWp unreadable (%s): vendor days not checked for plausibility", str(e)[:120])
+            kwp_by_plant = {}
     interval = interval_by_plant(date_iso)
     stored = stored_daily(date_iso)
     coverage = inverter_coverage(date_iso)

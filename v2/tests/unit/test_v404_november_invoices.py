@@ -61,3 +61,26 @@ def test_the_self_heal_raises_below_one_percent():
     # and the fix SQL stays raise-only
     sql = B.build_fix_sql("GTO1", "2026-11-01", 3898.9, 3898.7, basis="vendor_plant_daily")
     assert "daily_production.energy_kwh < 3898.900" in sql
+
+
+# ------------------------------------------------------------------ v405: what the re-issue run found
+def test_a_difference_at_the_tolerance_is_inside_it():
+    """SAG October: 57,788.25 kWh invoiced, the annex shows 57,788.2 - 0.05 apart, float made it 0.05000000003."""
+    assert not INV._over(57788.25 - 57788.2, INV.KWH_TOL)
+    assert INV._over(57788.31 - 57788.2, INV.KWH_TOL)
+    src = (V2 / "argia" / "finance" / "invariants.py").read_text(encoding="utf-8")
+    assert src.count("> tol") == 1 and "> KWH_TOL" not in src and "> TABLE_TOL_KWH" not in src   # only in _over
+
+
+def test_every_reconcile_day_caller_gets_the_plausibility_cap():
+    """1 Dec: recon_backfill called reconcile_day without the kWp and raised Teneria back to 20 MWh a day."""
+    src = (V2 / "scripts" / "recon_snapshot.py").read_text(encoding="utf-8")
+    body = src[src.index("def reconcile_day("):src.index("interval = interval_by_plant(date_iso)")]
+    assert "if not kwp_by_plant:" in body and "kwp_by_plant = plant_kwp()" in body
+
+
+def test_the_backfill_raises_below_one_percent_but_never_to_an_impossible_day():
+    src = (V2 / "scripts" / "recon_backfill.py").read_text(encoding="utf-8")
+    assert "v - k >= B.MIN_RAISE_KWH" in src and 'E.implausible_vendor(v, getattr(p, "kwp_dc", None))' in src
+    loop = src[src.index("cls, delta = B.classify_day(k, v)"):src.index("SUMMARY")]
+    assert loop.index("IMPLAUSIBLE") < loop.index("build_fix_sql")

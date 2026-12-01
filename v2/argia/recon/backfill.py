@@ -15,6 +15,9 @@ from typing import Optional, Tuple
 # Relative threshold for calling a stored day wrong (vendor counters are
 # coarse - Growatt reports 0.1 kWh steps).
 FIX_THRESHOLD_PCT = 1.0
+MIN_RAISE_KWH = 0.05
+"""v404: the nightly self-heal raises a day to its reference from this many kWh up (the vendors report to
+0.1 kWh; Huawei to 0.01), so the daily table adds up to the portal month exactly."""
 
 CLASS_OK = "OK"
 CLASS_MISSING = "MISSING"      # no kpi energy at all -> fill from vendor

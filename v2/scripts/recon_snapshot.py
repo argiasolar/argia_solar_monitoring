@@ -322,6 +322,11 @@ def reconcile_day(date_iso: str, brand_by_plant: Dict[str, str],
                      date_iso, pk)
         elif not dry_run and r.reference_kwh is not None:
             cls, _delta = B.classify_day(kpi, r.reference_kwh)
+            # v404: the vendor plant daily wins whenever higher (v339) - also by less than 1 %: 1 Nov 2026
+            # Taigene stayed 0.2 kWh, Quimica and Holiday Inn 0.1 kWh under Growatt's day, so the invoices
+            # missed the portal month by those amounts (raise-only, as ever)
+            if cls == B.CLASS_OK and kpi is not None and r.reference_kwh - kpi >= B.MIN_RAISE_KWH:
+                cls = B.CLASS_UNDER
             if cls in (B.CLASS_MISSING, B.CLASS_UNDER):
                 detail = (f"{r.reference_basis}; vendor plant daily "
                           f"{vendor_daily:.1f}" if vendor_daily is not None

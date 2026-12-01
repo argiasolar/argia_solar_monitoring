@@ -173,7 +173,8 @@ ls -1t "$BASE"/prologis/prologis_*.tar.gz* 2>/dev/null | tail -n +15 | xargs -r 
 
 # monthly deeper test on plain dumps (sealed dumps are tested by the server
 # with pg_restore -l before sealing; the manifest records it)
-if [ "$sealed" = 0 ] && [ "$(date +%d)" = "01" ] && command -v pg_restore >/dev/null 2>&1; then
+# v404: DAY_OF_MONTH lets the tests run on the 1st too (their fake dump is not a real one)
+if [ "$sealed" = 0 ] && [ "${DAY_OF_MONTH:-$(date +%d)}" = "01" ] && command -v pg_restore >/dev/null 2>&1; then
   if pg_restore -l "$BASE/daily/$dump_name" >/dev/null 2>&1; then
     echo "$(date -Is) monthly restore-list test OK"
   else

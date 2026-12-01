@@ -348,7 +348,8 @@ exit 0
     if recipients:
         rec.write_text("\n".join(recipients) + "\n")
     env = dict(os.environ, HOME=str(home), SFTP=str(sftp), BASE=str(home / "db_backups"), KEY=str(tmp_path / "k"),
-               RECIPIENTS=str(rec), STAMP="20261010", ARGIA_PUSH="off")
+               RECIPIENTS=str(rec), STAMP="20261010", ARGIA_PUSH="off",
+               DAY_OF_MONTH="15")      # v404: not the monthly restore day (the fake dump is no pg dump)
     return env, home / "db_backups"
 
 

@@ -65,6 +65,15 @@ def _bad(v) -> bool:
     return v is not None and (not isinstance(v, (int, float)) or math.isnan(v) or math.isinf(v) or v < 0)
 
 
+def _month_billable(payload: Dict, ym: str) -> float:
+    """Measured + deemed kWh of ``ym`` from the day atoms, unrounded - the figure rollup_month prices. Pure."""
+    tot = 0.0
+    for d, a in zip(payload.get("days") or [], payload.get("atoms") or []):
+        if d[:7] == ym:
+            tot += (a[A_MEASURED] or 0.0) + (a[A_DEEMED] or 0.0)
+    return tot
+
+
 def check_annex(payload: Dict, ym: str, kwp: Optional[float] = None) -> List[Violation]:
     """The annex for invoiced month ``ym`` against its own arithmetic. Pure."""
     out: List[Violation] = []
@@ -114,7 +123,10 @@ def check_annex(payload: Dict, ym: str, kwp: Optional[float] = None) -> List[Vio
         out.append(Violation("MXN", f"no tariff for {ym}"))
     elif r.get("amount_mxn") is not None and r.get("billable_kwh"):
         h = (payload.get("history") or {}).get(ym) or {}
-        kwh = (h.get("kwh") + (h.get("penalty") or 0.0)) if h.get("kwh") is not None else r["billable_kwh"]
+        # v404: the pesos are computed from the UNROUNDED day sum (rollup_month), so the check must be too -
+        # Vitalmex November 2026: 52,477.41 kWh (Huawei dailies to 0.01) x 2.367 = 124,214.03, but the
+        # one-decimal 52,477.4 gave 124,214.01 and held a correct invoice for 2 centavos
+        kwh = (h.get("kwh") + (h.get("penalty") or 0.0)) if h.get("kwh") is not None else _month_billable(payload, ym)
         want = round(kwh * tariff, 2)
         if abs(r["amount_mxn"] - want) > MXN_TOL:
             out.append(Violation("MXN", f"{ym}: MXN {r['amount_mxn']:,.2f} but {kwh:,.3f} kWh x {tariff} = {want:,.2f}"))

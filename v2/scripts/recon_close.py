@@ -130,7 +130,13 @@ def refresh_huawei(portfolio, first: dt.date, last: dt.date, inputs: Dict[str, d
     snapshot figures, as before v406."""
     plants = [p for p in portfolio.active_plants()
               if p.brand.upper() == "HUAWEI" and p.plant_key not in skip]
+    today = today or dt.datetime.now(MX_TZ).date()
     if not plants:
+        return {}
+    if not MR.month_after(first, today):
+        # v407: only the close in the month right after - re-running an old, invoiced month must never move
+        # its days under an invoice that is already out (the October dry run would have raised one)
+        LOG.info("%s: not the month right after - no Huawei refresh", first.strftime("%Y-%m"))
         return {}
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import recon_backfill as RB
@@ -141,13 +147,11 @@ def refresh_huawei(portfolio, first: dt.date, last: dt.date, inputs: Dict[str, d
         LOG.warning("huawei month refresh failed (snapshot figures kept): %s", e)
         return {}
     live: Dict[str, tuple] = {}
-    today = today or dt.datetime.now(MX_TZ).date()
-    if MR.month_after(first, today):
-        try:
-            for s in RS.snap_huawei(plants, today.isoformat()):
-                live[s.plant_key] = (s.lifetime_kwh, s.monthly_kwh)
-        except Exception as e:  # noqa: BLE001
-            LOG.warning("huawei live counters failed (snapshot lifetime kept): %s", e)
+    try:
+        for s in RS.snap_huawei(plants, today.isoformat()):
+            live[s.plant_key] = (s.lifetime_kwh, s.monthly_kwh)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("huawei live counters failed (snapshot lifetime kept): %s", e)
     stored = RB.stored_kpi(first, last)
     days = (last - first).days + 1
     notes: Dict[str, str] = {}

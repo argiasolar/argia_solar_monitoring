@@ -153,6 +153,8 @@ def test_the_close_refreshes_huawei_before_it_judges():
     fn = src[src.index("def refresh_huawei("):src.index("def close_month(")]
     assert fn.index("if not dry_run:") < fn.index("psql_exec(B.build_fix_sql(")
     assert "MR.month_after(first, today)" in fn
+    # v407: an old (invoiced) month re-run is never refreshed - nothing is fetched or raised under its invoice
+    assert fn.index("if not MR.month_after(first, today):") < fn.index("RB.fetch_huawei(")
 
 
 def test_a_shortfall_of_exactly_0_05_kwh_is_raised_everywhere():

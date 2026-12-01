@@ -55,9 +55,9 @@ def test_the_self_heal_raises_below_one_percent():
     assert B.MIN_RAISE_KWH == 0.05
     assert B.classify_day(3898.7, 3898.9)[0] == B.CLASS_OK          # the classification is unchanged ...
     src = (V2 / "scripts" / "recon_snapshot.py").read_text(encoding="utf-8")
-    assert "r.reference_kwh - kpi >= B.MIN_RAISE_KWH" in src          # ... the nightly heal raises it anyway
+    assert "B.raise_due(r.reference_kwh, kpi)" in src          # ... the nightly heal raises it anyway
     heal = src[src.index("cls, _delta = B.classify_day(kpi, r.reference_kwh)"):]
-    assert heal.index("B.MIN_RAISE_KWH") < heal.index("build_fix_sql")
+    assert heal.index("B.raise_due") < heal.index("build_fix_sql")
     # and the fix SQL stays raise-only
     sql = B.build_fix_sql("GTO1", "2026-11-01", 3898.9, 3898.7, basis="vendor_plant_daily")
     assert "daily_production.energy_kwh < 3898.900" in sql
@@ -81,6 +81,6 @@ def test_every_reconcile_day_caller_gets_the_plausibility_cap():
 
 def test_the_backfill_raises_below_one_percent_but_never_to_an_impossible_day():
     src = (V2 / "scripts" / "recon_backfill.py").read_text(encoding="utf-8")
-    assert "v - k >= B.MIN_RAISE_KWH" in src and 'E.implausible_vendor(v, getattr(p, "kwp_dc", None))' in src
+    assert "B.raise_due(v, k)" in src and 'E.implausible_vendor(v, getattr(p, "kwp_dc", None))' in src
     loop = src[src.index("cls, delta = B.classify_day(k, v)"):src.index("SUMMARY")]
     assert loop.index("IMPLAUSIBLE") < loop.index("build_fix_sql")

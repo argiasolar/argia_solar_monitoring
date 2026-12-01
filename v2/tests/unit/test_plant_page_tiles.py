@@ -375,8 +375,10 @@ class TestPerPlantSla:
 
 class TestCurrentMonthOverlay:
     def test_current_month_flagged_and_expectation_carried(self):
-        assert "fl.append(2)" in SRC
-        assert "cur_exp = sum(expected_month_kwh(k, m) for k in keys)" in SRC
+        # v406: the rule moved to argia/report/fleet_months.py (tests/unit/test_v406_month_end.py)
+        fm = (pathlib.Path(__file__).resolve().parents[2] / "argia/report/fleet_months.py").read_text(encoding="utf-8")
+        assert "flags.append(2)" in fm and "cur_exp = sum(expected(k, m) for k in live)" in fm
+        assert "FM.year_columns(asof, keys, monthly_kwh, expected_month_kwh, drop_silent)" in SRC
 
     def test_monthly_svg_draws_actual_over_expected(self):
         seg = SRC[SRC.index("def monthly_svg"):SRC.index("def columns_svg")

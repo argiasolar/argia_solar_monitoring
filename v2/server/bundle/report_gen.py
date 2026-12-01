@@ -298,6 +298,7 @@ inv30 = _inverter_30d(_inv_rows)
 # Online at 0 W while the peers produce is DOWN; a step nobody knows is left out
 # (coverage). Before the first nightly run the column shows " - ", never 100 %.
 from argia.report import methodology as MC   # noqa: E402
+from argia.report import fleet_months as FM   # noqa: E402  (v406)
 inv_avail_rows = {}   # key -> [(sn, up, down, unknown)]
 try:
     # v393 (R2): fresh_steps = steps with a real reading (a repeated vendor value is not one)
@@ -432,29 +433,22 @@ def expected_month_kwh(k, ym):
     return sum(ys) / len(ys) if ys else 0.0
 
 
-def year_months_with_flags(keys):
-    """12 columns for the current year: actuals through the asof month
-    (blue), expected for the remaining months (grey). The CURRENT month
+def year_months_with_flags(keys, drop_silent=True):
+    """12 columns for the current year: actuals for the finished months
+    (blue), expected for the remaining months (grey). The RUNNING month
     gets flag 2 - actual so far, drawn over its full-month expectation
     (Tomasz 2026-09-02: 'show blue over grey so we can see how the
-    actual production fulfills the expectation'). Returns
-    (pairs, flags, cur_expected_kwh)."""
-    year, cur_m = asof[:4], asof[:7]
-    pairs, fl = [], []
-    cur_exp = None
-    for i in range(1, 13):
-        m = f'{year}-{i:02d}'
-        if m == cur_m:
-            pairs.append((m, sum(monthly_kwh.get((k, m), 0.0) for k in keys)))
-            fl.append(2)
-            cur_exp = sum(expected_month_kwh(k, m) for k in keys)
-        elif m < cur_m:
-            pairs.append((m, sum(monthly_kwh.get((k, m), 0.0) for k in keys)))
-            fl.append(False)
-        else:
-            pairs.append((m, sum(expected_month_kwh(k, m) for k in keys)))
-            fl.append(True)
-    return pairs, fl, cur_exp
+    actual production fulfills the expectation'). v406: a month whose
+    last day is closed is finished, and a plant with no data in the
+    month is left out of the expectations (argia.report.fleet_months).
+    A plant's own page keeps its own expectation (drop_silent=False).
+    Returns (pairs, flags, cur_expected_kwh)."""
+    return FM.year_columns(asof, keys, monthly_kwh, expected_month_kwh, drop_silent)[:3]
+
+
+def no_data_keys(keys):
+    """v406: the plants left out of the overview's expectations - no data in the asof month."""
+    return FM.no_data_keys(keys, monthly_kwh, asof[:7])
 
 
 def tariff_for(k, ym):
@@ -1714,7 +1708,7 @@ def plant_parts(k):
     parts['thermal'] = thermal_card(k)
     body.append(parts['thermal'])
 
-    y12, yfl, cur_exp = year_months_with_flags([k])
+    y12, yfl, cur_exp = year_months_with_flags([k], drop_silent=False)
     cml = [contract.get((k, m), {}).get('kwh', 0.0) / 1000.0 for m, _ in y12]
     if not any(cml):
         cml = None
@@ -2125,9 +2119,9 @@ def landing_page():
 <div class="tile"><div class="tlabel">{t("Fleet capacity","Capacidad instalada")}</div>
  <div class="tval">{fleet_kwp/1000:,.2f} <span class="unit">MWp DC</span></div>
  <div class="tsub">6 PPA · 4 CAPEX · 2 LaaS</div></div>
-<div class="tile"><div class="tlabel">{t("This month","Este mes")}</div>
+<div class="tile"><div class="tlabel">{t("Last month","Mes anterior") if FM.month_complete(asof) else t("This month","Este mes")}</div>
  <div class="tval">{mtd/1000:,.0f} <span class="unit">MWh</span></div>
- <div class="tsub">{this_m} → {asof[8:]}</div></div>
+ <div class="tsub">{(this_m + " · " + t("complete","completo")) if FM.month_complete(asof) else (this_m + " → " + asof[8:])}</div></div>
 </div>''')
     y12, yfl, fleet_cur_exp = year_months_with_flags(list(plants))
     body.append(f'<div class="card"><h2>{t("Monthly production - whole fleet","Producción mensual - flota completa")} · {asof[:4]}</h2>'

@@ -19,6 +19,13 @@ MIN_RAISE_KWH = 0.05
 """v404: the nightly self-heal raises a day to its reference from this many kWh up (the vendors report to
 0.1 kWh; Huawei to 0.01), so the daily table adds up to the portal month exactly."""
 
+
+def raise_due(vendor_kwh: float, stored_kwh: float) -> bool:
+    """v406: the vendor's day is at least MIN_RAISE_KWH above ours. With a float margin - 100.0 - 99.95 is
+    0.04999999999999716, so a plain >= let a 0.05 kWh shortfall through. Pure."""
+    return vendor_kwh - stored_kwh >= MIN_RAISE_KWH - 1e-6
+
+
 CLASS_OK = "OK"
 CLASS_MISSING = "MISSING"      # no kpi energy at all -> fill from vendor
 CLASS_UNDER = "UNDER"          # kpi below vendor -> raise to vendor

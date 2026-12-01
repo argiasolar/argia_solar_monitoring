@@ -19,13 +19,16 @@ import argparse
 import calendar
 import datetime as dt
 import logging
+import os
 import sys
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 
 from argia.core.config import load_portfolio
 from argia.core.sheets import open_sheets
 from argia.core.time_utils import MX_TZ
+from argia.recon import backfill as B
 from argia.recon import engine as E
+from argia.recon import month_refresh as MR
 from argia.store import pg_mirror
 from argia.store.pgq import psql_exec, psql_rows
 
@@ -119,6 +122,61 @@ def month_inputs(first: dt.date, last: dt.date) -> Dict[str, dict]:
     return out
 
 
+def refresh_huawei(portfolio, first: dt.date, last: dt.date, inputs: Dict[str, dict], skip: Set[str],
+                   dry_run: bool, today: Optional[dt.date] = None) -> Dict[str, str]:
+    """v406: re-read the Huawei plants' month from the vendor at the close (argia.recon.month_refresh) - the
+    23:50 snapshot of the last day misses Huawei's late uploads. Updates ``inputs`` in place, raises the
+    daily table (raise-only, not in a dry run) and returns {plant_key: note}. A vendor failure leaves the
+    snapshot figures, as before v406."""
+    plants = [p for p in portfolio.active_plants()
+              if p.brand.upper() == "HUAWEI" and p.plant_key not in skip]
+    if not plants:
+        return {}
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import recon_backfill as RB
+    import recon_snapshot as RS
+    try:
+        hist = RB.fetch_huawei(plants, first, last)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("huawei month refresh failed (snapshot figures kept): %s", e)
+        return {}
+    live: Dict[str, tuple] = {}
+    today = today or dt.datetime.now(MX_TZ).date()
+    if MR.month_after(first, today):
+        try:
+            for s in RS.snap_huawei(plants, today.isoformat()):
+                live[s.plant_key] = (s.lifetime_kwh, s.monthly_kwh)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("huawei live counters failed (snapshot lifetime kept): %s", e)
+    stored = RB.stored_kpi(first, last)
+    days = (last - first).days + 1
+    notes: Dict[str, str] = {}
+    raised = False
+    for p in plants:
+        pk, kwp = p.plant_key, getattr(p, "kwp_dc", None)
+        s = inputs.setdefault(pk, {})
+        lt, lm = live.get(pk, (None, None))
+        r = MR.refresh(days, {d: v for (k, d), v in hist.items() if k == pk},
+                       {d: v for (k, d), v in stored.items() if k == pk},
+                       s.get("monthly"), s.get("life_end"), lt, lm,
+                       B.MIN_RAISE_KWH, lambda v, kwp=kwp: E.implausible_vendor(v, kwp))
+        s["monthly"], s["life_end"] = r.monthly, r.life_end
+        if r.raises:
+            s["table_sum"] = (s.get("table_sum") or 0.0) + sum(v - (k or 0.0) for _d, v, k in r.raises)
+            s["table_days"] = s.get("table_days", 0) + sum(1 for _d, _v, k in r.raises if k is None)
+            for d, v, k in r.raises:
+                LOG.info("%s %s: %s -> %.2f kWh (vendor day)%s", pk, d, k, v, " [dry run]" if dry_run else "")
+                if not dry_run:
+                    psql_exec(B.build_fix_sql(pk, d, v, k, basis="vendor_plant_daily",
+                                              detail="v406 Huawei day at the monthly close"))
+                    raised = True
+        notes[pk] = r.note
+        LOG.info("%s month refresh: %s", pk, r.note)
+    if raised:
+        psql_exec(B.build_billable_resync_sql())
+    return notes
+
+
 def close_month(ref_month: str, dry_run: bool) -> int:
     first = dt.date.fromisoformat(ref_month + "-01")
     days = calendar.monthrange(first.year, first.month)[1]
@@ -135,13 +193,22 @@ def close_month(ref_month: str, dry_run: bool) -> int:
         "SELECT plant_key FROM reconciliation_monthly"
         f" WHERE ref_month = DATE '{first}' AND closed_at IS NOT NULL"
         " AND closed_by <> 'auto';")}
+    # v406: a dry run also evaluates the manually closed months (nothing is written) - so a change to the
+    # close can be checked against a month that was closed by hand
+    try:
+        notes = refresh_huawei(portfolio, first, last, inputs, set() if dry_run else manually_closed, dry_run)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("huawei month refresh failed (snapshot figures kept): %s", e)
+        notes = {}
 
     n = 0
     for p in portfolio.active_plants():
         pk = p.plant_key
         if pk in manually_closed:
-            LOG.info("%s %s: manually closed - untouched", ref_month, pk)
-            continue
+            if not dry_run:
+                LOG.info("%s %s: manually closed - untouched", ref_month, pk)
+                continue
+            LOG.info("%s %s: manually closed - evaluated only (dry run)", ref_month, pk)
         s = inputs.get(pk, {})
         mc = E.monthly_close(
             s.get("interval_sum"), s.get("daily_sum"), s.get("monthly"),
@@ -151,8 +218,9 @@ def close_month(ref_month: str, dry_run: bool) -> int:
             daily_table_sum_kwh=s.get("table_sum"),
             daily_table_days=s.get("table_days", 0))
         auto_close = mc.status == E.STATUS_PASS
+        note = "; ".join(x for x in (notes.get(pk, ""), mc.note) if x)
         LOG.info("=== %s %s: %s basis=%s billing=%s\n    %s", ref_month, pk,
-                 mc.status, mc.billing_basis, mc.billing_kwh, mc.note)
+                 mc.status, mc.billing_basis, mc.billing_kwh, note)
         if dry_run:
             continue
         closed = "now(), 'auto'" if auto_close else "NULL, NULL"
@@ -168,7 +236,7 @@ def close_month(ref_month: str, dry_run: bool) -> int:
             f" {_num(mc.completeness_pct)}, {_num(mc.check1_pct)},"
             f" {_num(mc.check2_pct)}, {_num(mc.check4_pct)},"
             f" {_num(mc.billing_kwh)}, {_txt(mc.billing_basis)},"
-            f" {_txt(mc.status)}, {_txt(mc.note)}, {closed})"
+            f" {_txt(mc.status)}, {_txt(note)}, {closed})"
             " ON CONFLICT (plant_key, ref_month) DO UPDATE SET"
             " interval_sum_kwh=EXCLUDED.interval_sum_kwh,"
             " vendor_daily_sum_kwh=EXCLUDED.vendor_daily_sum_kwh,"

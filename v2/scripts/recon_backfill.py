@@ -206,7 +206,7 @@ def main(argv=None) -> int:
             k = kpi.get((p.plant_key, d))
             cls, delta = B.classify_day(k, v)
             # v405: the vendor's day wins whenever higher, also below 1 % (as the nightly heal since v404) ...
-            if cls == B.CLASS_OK and k is not None and v is not None and v - k >= B.MIN_RAISE_KWH:
+            if cls == B.CLASS_OK and k is not None and v is not None and B.raise_due(v, k):
                 cls = B.CLASS_UNDER
             # ... unless the plant cannot have made it (v403 cap)
             if cls in (B.CLASS_MISSING, B.CLASS_UNDER) and E.implausible_vendor(v, getattr(p, "kwp_dc", None)):

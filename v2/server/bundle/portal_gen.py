@@ -218,6 +218,16 @@ def report_overview(keys=None, on='', title_en='Fleet overview', title_es='Resum
     this_m = RG.asof[:7]
     mtd = sum(v for (k2, m2), v in RG.monthly_kwh.items() if m2 == this_m and k2 in keys)
     y12, yfl, cur_exp = RG.year_months_with_flags(list(keys))
+    # v406 (Tomasz, 1 Dec 2026): on the 1st the last closed day ends a month - it is "Last month", complete
+    done = RG.FM.month_complete(RG.asof)
+    m_tile = (tile("Last month", "Mes anterior", f"{mtd / 1000:,.0f} <span class=unit>MWh</span>",
+                   f"{this_m} · complete", f"{this_m} · completo") if done else
+              tile("This month", "Este mes", f"{mtd / 1000:,.0f} <span class=unit>MWh</span>",
+                   f"{this_m} → {RG.asof[8:]}", f"{this_m} → {RG.asof[8:]}"))
+    silent = RG.no_data_keys(list(keys))
+    names = ", ".join(RG.asset_name(k) for k in silent)          # t() escapes
+    no_data = (f'<div class="muted" style="font-size:12px">{t(f"Not in the expected figures (no data in {this_m}): {names}", f"Fuera de lo esperado (sin datos en {this_m}): {names}")}</div>'
+               if silent else '')
     n_ppa = sum(1 for k in keys if RG.plants[k]['portfolio'] == 'PPA')
     body = f'''
 <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap">
@@ -229,11 +239,12 @@ def report_overview(keys=None, on='', title_en='Fleet overview', title_es='Resum
  {tile("CO₂ avoided", "CO₂ evitado", f"{co2:,.0f} <span class=unit>t</span>", f"grid factor by year · {RG.CO2_T_PER_MWH} t/MWh current", f"factor de red por año · {RG.CO2_T_PER_MWH} t/MWh actual", tip=("kWh × the national grid factor of that year (a contracted plant factor wins).", "kWh × el factor de red nacional de ese año (gana el factor contratado de la planta)."))}
  {revenue_tile(on, rev, rev_ppa, rev_laas)}
  {tile("Fleet capacity", "Capacidad instalada", f"{kwp / 1000:,.2f} <span class=unit>MWp</span>", f"{n_ppa} PPA · {len(keys) - n_ppa} CAPEX", f"{n_ppa} PPA · {len(keys) - n_ppa} CAPEX")}
- {tile("This month", "Este mes", f"{mtd / 1000:,.0f} <span class=unit>MWh</span>", f"{this_m} → {RG.asof[8:]}", f"{this_m} → {RG.asof[8:]}")}
+ {m_tile}
 </div>
 <div class="card" style="margin-top:16px;padding:18px 20px;display:flex;flex-direction:column;gap:10px">
  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 class="ct">{t("Monthly production", "Producción mensual")} · {RG.asof[:4]}</h2><span class="muted" style="font-size:12px">MWh · {t("grey = expected (contract / prior year); current month: actual over expected · hover a bar", "gris = esperado (contrato / año anterior); mes en curso: real sobre esperado · pasa el cursor por una barra")}</span></div>
  <div style="overflow-x:auto">{RG.columns_svg(y12, "MWh", scale=1000.0, show_values=True, month_names=True, flags=yfl, cur_expected=cur_exp)}</div>
+ {no_data}
 </div>
 <div style="margin-top:16px">{plant_table(keys, RG.asof)}</div>'''
     return C.page('Report', body, 'report', on)

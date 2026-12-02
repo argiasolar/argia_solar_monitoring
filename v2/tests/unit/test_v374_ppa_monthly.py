@@ -394,6 +394,13 @@ class TestPublishButton:
         class R:
             returncode, stdout, stderr = 0, "PUBLISHED 2026-07 by tomasz", ""
         monkeypatch.setattr(sa, "_sh", lambda args, timeout: calls.append(args) or R())
+
+        # No reporting DB in a unit test. The stale-CSRF page renders the people drawer, whose mail card calls psql();
+        # on a box without runuser/psql (Windows laptop) subprocess raised FileNotFoundError instead of psql's own
+        # failure. Fail the way psql fails on a server without the DB, which the card already handles.
+        def no_db(sql):
+            raise RuntimeError("no reporting database in the unit test")
+        monkeypatch.setattr(sa, "psql", no_db)
         sa.app.config["TESTING"] = True
         return sa, sa.app.test_client(), calls
 

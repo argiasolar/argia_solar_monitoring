@@ -84,7 +84,8 @@ class TestChecklist:
         ("A1", "nope", "done", "", "", "unknown checklist item"),
         ("A1", "walk_visit", "finished", "", "", "unknown status"),
         ("A1", "walk_visit", "done", "31/10/2026", "", "YYYY-MM-DD"),
-        ("A1", "walk_visit", "done", "2026-02-30", "", "day is out of range"),
+        # Python <=3.13 says "day is out of range for month"; 3.14 says "day 30 must be in range 1..28 for month 2 ..."
+        ("A1", "walk_visit", "done", "2026-02-30", "", r"day is out of range|day 30 must be in range 1\.\.28"),
         ("A1", "walk_visit", "done", "", "x" * 301, "longer than 300"),
     ])
     def test_nonsense_is_refused(self, site, item, status, due, note, msg):

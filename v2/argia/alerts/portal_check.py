@@ -15,7 +15,10 @@ module judges the result, from facts scripts/portal_check.py reads (every 30 min
   finished month, no "0.0 of 0.0 MWh" (WARNING);
 * the month end happens: from 06:40 MX on the 1st every PPA plant's previous month is closed, from 07:45 every
   PPA invoice is issued and none is held, and each invoice equals the daily table (CRITICAL);
-* the pages agree with each other: the invoice page total, the PPA report's month and the register (WARNING).
+* the pages agree with each other: the invoice page total, the PPA report's month and the register (WARNING);
+* v410, the mails too: the 19:00 daily performance mail went out (WARNING), its month figure covers the month
+  of the last closed day and is named, and no plant's month is below its own yesterday (CRITICAL). On 1 Dec the
+  pages were watched and the mail said "Month to date 0 kWh" for every plant - nobody checked what it said.
 
 CRITICAL findings are in the health file's monitoring scope (the office Pi pushes them to the phone);
 WARNINGs ride the alert record and the 19:00 mail.
@@ -35,6 +38,7 @@ INVOICE_DUE_MX = dt.time(7, 45)        # argia-invoice runs 07:30 MX on the 1st
 MAIN_PAGE_MAX_MIN = 30.0               # argia-portal-gen rewrites them every 5 min
 PAGE_MAX_H = 26.0                      # every non-archive page is rewritten at least daily
 KWH_TOL = 0.05                         # the register keeps the annex's one-decimal kWh
+PERF_MAIL_DUE_MX = dt.time(19, 30)     # argia-dailyperf sends at 19:00 MX (v410)
 
 MAIN_PAGES = ("/index.html", "/report/index.html", "/report/ppa/index.html", "/report/capex/index.html",
               "/report/financial/index.html", "/report/invoices/index.html", "/monitoring/index.html",
@@ -180,6 +184,35 @@ def cross_page_findings(ym: str, register_total: Optional[float], table_total: O
     return out
 
 
+# ------------------------------------------------------------------ v410: the mails say what the data says
+def mail_findings(now_mx: dt.datetime, perf: Optional[dict]) -> List[Alert]:
+    """``perf``: the 19:00 mail's own record (scripts/daily_perf_mail.py mail_record), or None. Pure."""
+    out: List[Alert] = []
+    today = now_mx.date()
+    if now_mx.time() >= PERF_MAIL_DUE_MX and (not perf or perf.get("date") != today.isoformat()):
+        out.append(Alert("mail-perf-missing", SEV_WARN, "19:00 performance mail not sent today",
+                         f"No record of today's daily PPA performance mail (last: {(perf or {}).get('date', 'none')})."))
+    elif perf and perf.get("date") == today.isoformat() and perf.get("status") not in ("sent", "no-recipients"):
+        out.append(Alert("mail-perf-missing", SEV_WARN, "19:00 performance mail not sent today",
+                         f"The mail ran but did not go out: {perf.get('status')}."))
+    if not perf or perf.get("date") not in (today.isoformat(), (today - dt.timedelta(days=1)).isoformat()):
+        return out
+    sent = dt.date.fromisoformat(perf["date"])
+    last = (sent - dt.timedelta(days=1)).isoformat()
+    w = perf.get("mtd") or {}
+    bad = []
+    if (w.get("from"), w.get("to")) != (last[:8] + "01", last):
+        bad.append(f"month figure covered {w.get('from')} to {w.get('to')}, the last closed day was {last}")
+    bad += list(perf.get("self_check") or [])
+    if bad:
+        out.append(Alert("mail-wrong:daily-perf", SEV_CRIT, "performance mail sent wrong month figures",
+                         f"The {perf['date']} {perf.get('time', '')} mail: " + "; ".join(bad[:6])))
+    elif FM.month_complete(last) and "Month to date" in str(w.get("title")):
+        out.append(Alert("mail-month-label", SEV_WARN, "finished month called \"Month to date\" in the mail",
+                         f"{FM.month_name(last[:7])} is complete but the {perf['date']} mail calls it \"Month to date\"."))
+    return out
+
+
 def run_all(now_mx: dt.datetime, facts: dict) -> List[Alert]:
     """Every check over one facts dict (scripts/portal_check.py builds it). Pure."""
     names = facts.get("names") or {}
@@ -194,6 +227,7 @@ def run_all(now_mx: dt.datetime, facts: dict) -> List[Alert]:
     reg_total = sum(reg[pk] for pk in ppa if reg.get(pk) is not None) if any(reg.get(pk) is not None for pk in ppa) else None
     tab_total = sum(tab[pk] for pk in ppa if tab.get(pk) is not None) if tab else None
     out += cross_page_findings(ym, reg_total, tab_total, facts.get("texts") or {})
+    out += mail_findings(now_mx, facts.get("perf_mail"))
     return out
 
 

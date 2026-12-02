@@ -424,7 +424,8 @@ def in_scope(key: str) -> bool:
                    "daily-close-late", "portal-stale", "portal-check-stale")
 
 
-PORTAL_SCOPE_PREFIXES = ("month-close-missing:", "invoices-missing:", "invoices-held:", "invoice-vs-table:")
+PORTAL_SCOPE_PREFIXES = ("month-close-missing:", "invoices-missing:", "invoices-held:", "invoice-vs-table:",
+                         "mail-wrong:")      # v410: a mail that went out with impossible figures
 PORTAL_CHECK_MAX_AGE_H = 1.5
 """v408: scripts/portal_check.py runs every 30 min; a report older than this means the watch itself is dead."""
 

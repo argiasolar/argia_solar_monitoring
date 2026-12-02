@@ -3,7 +3,7 @@
     portal_check.py              # write /root/argia_logs/portal_check_latest.json, print the findings
     portal_check.py --print      # only print
 
-Reads the facts (PostgreSQL, the published portal pages, the month's invoice report) and judges them with
+Reads the facts (PostgreSQL, the published portal pages, the month's invoice report, the 19:00 mail's record) and judges them with
 argia.alerts.portal_check. Never changes anything. Exit 0 with findings (the health job turns them into
 alerts: CRITICAL ones are pushed to the phone by the office Pi); exit 1 only when it could not run.
 """
@@ -24,6 +24,7 @@ from argia.store.pgq import psql_rows                 # noqa: E402
 
 WWW = os.environ.get("ARGIA_PORTAL_ROOT", "/www/hosting/portal.argia.com.mx/www")
 OUT = os.environ.get("ARGIA_PORTAL_CHECK_JSON", "/root/argia_logs/portal_check_latest.json")
+PERF_MAIL = os.environ.get("ARGIA_PERF_MAIL_RECORD", "/root/argia_logs/daily_perf_mail_last.json")   # v410
 
 
 def _f(x):
@@ -75,7 +76,12 @@ def facts(now_mx: dt.datetime) -> dict:
                 texts[rel] = PC.visible_text(f.read())
         except OSError:
             pass
-    return {"names": names, "ppa": ppa, "fleet_last": fleet, "plant_last": last, "closed": closed,
+    try:
+        with open(PERF_MAIL, encoding="utf-8") as f:
+            perf_mail = json.load(f)
+    except (OSError, ValueError):
+        perf_mail = None
+    return {"perf_mail": perf_mail, "names": names, "ppa": ppa, "fleet_last": fleet, "plant_last": last, "closed": closed,
             "register": register, "table": table, "invariants": invariants, "ages_min": ages, "texts": texts}
 
 

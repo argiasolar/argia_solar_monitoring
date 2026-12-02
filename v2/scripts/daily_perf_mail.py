@@ -205,17 +205,43 @@ def gather_yesterday_cost(today: dt.date):
     return per, kwh, mxn
 
 
+def mtd_window(today: dt.date) -> dict:
+    """v410 - the month the mail's month figure covers: the month of the LAST CLOSED DAY (yesterday). Pure.
+
+    Tomasz, 1 Dec 2026, on the 19:00 mail that read "Month to date 0 kWh" for every plant: "are you kidding
+    me?". The window was today's month through yesterday, so on every 1st it was empty (December had no closed
+    day) and the finished November vanished. Same rule as the portal (v406/v408, fleet_months.month_title): on
+    the 1st the figure is the whole previous month and says so by name, never "Month to date"."""
+    from argia.report import fleet_months as FM
+    last = today - dt.timedelta(days=1)
+    done = FM.month_complete(last.isoformat())
+    mon = FM.MONTHS_EN[last.month - 1][:3]
+    return {"from": last.replace(day=1).isoformat(), "to": last.isoformat(), "done": done,
+            "title": FM.month_title(last.isoformat(), "Month to date")[0],
+            "caption": "whole month, closed" if done else "through yesterday",
+            "col": f"{mon} kWh" if done else "MTD kWh",
+            "short": f"{mon} {last.year}" if done else "MTD"}
+
+
+def self_check(rows: List[dict], tot_mtd: float, tot_yday: float) -> List[str]:
+    """v410 - figures that cannot all be true. Yesterday is always inside the month window and both come from
+    daily_production, so a month figure below yesterday's is a broken window, not a fact. Pure."""
+    bad = [f"{r['label']}: month {r['mtd_kwh']:,.0f} kWh < yesterday {r['kwh_yday']:,.0f} kWh"
+           for r in rows if r.get("kwh_yday") and r["mtd_kwh"] + 0.01 < r["kwh_yday"]]
+    if tot_mtd + 0.01 < tot_yday:
+        bad.insert(0, f"fleet: month {tot_mtd:,.0f} kWh < yesterday {tot_yday:,.0f} kWh")
+    return bad
+
+
 def gather_mtd(today: dt.date):
-    """{plant: (mtd_kwh, paired_kwh, expected_kwh)} through yesterday,
-    from the closed daily_production rows. Paired = production on days
+    """{plant: (mtd_kwh, paired_kwh, expected_kwh)} over mtd_window(today) (v410: the month of yesterday, so
+    the whole previous month on the 1st), from the closed daily_production rows. Paired = production on days
     that HAVE an expected figure, so vs-expected never divides a full
     month by a partial expectation (the v174 lesson)."""
     from argia.store.pgq import psql_rows
-    d0 = today.replace(day=1).isoformat()
-    d1 = (today - dt.timedelta(days=1)).isoformat()
+    w = mtd_window(today)
+    d0, d1 = w["from"], w["to"]
     out = {}
-    if d1 < d0:                     # the 1st: no closed days yet
-        return out
     from argia.kpi import design_model as DM      # v372: the design for the measured sun, where loaded
     designs = DM.load()
     acc = {}
@@ -689,8 +715,11 @@ def summarize(plants, today_map, inv_counts, yday_map, mtd_map,
     tot_kwp = sum(r["kwp"] for r in rows)
     inv_seen = sum(today_map.get(r["key"], (0, None, 0))[2] for r in rows)
     inv_all = sum(inv_counts.get(r["key"], 0) for r in rows)
+    win = mtd_window(today)
+    checks = self_check(rows, tot_mtd, tot_yday)
     return {
         "date": today.isoformat(), "time": now_hm, "rows": rows,
+        "mtd": win, "self_check": checks,
         "tot_today": tot_today, "tot_yday": tot_yday,
         "lost_kwh": lost_kwh, "lost_mxn": lost_mxn, "lost_by_plant": lost_by_plant,
         "tot_mtd": tot_mtd,
@@ -748,8 +777,11 @@ def render_text(data: dict) -> str:
          + (f"  - lost {_num(data.get('lost_kwh'))} kWh"
             + (f" = {_money(data.get('lost_mxn'))}" if data.get("lost_mxn") is not None else "")
             if data.get("lost_kwh") else ""),
-         f"Month to date: {_num(data['tot_mtd'])} kWh"
+         f"{data['mtd']['title']}: {_num(data['tot_mtd'])} kWh"
          f" - {_pct(data['tot_vs_exp'])} of weather expectation", ""]
+    if data.get("self_check"):
+        L += ["SELF-CHECK FAILED - the month figures below are not reliable:"] + [
+            "  " + x for x in data["self_check"]] + [""]
     for r in data["rows"]:
         L.append("  %-20s %8s kWh  %5.2f kWh/kWp  inv %s  [%s]"
                  % (r["label"][:20], _num(r["kwh_today"]),
@@ -758,8 +790,8 @@ def render_text(data: dict) -> str:
     L.append("  %-20s %8s kWh  %5.2f kWh/kWp  inv %s"
              % ("TOTAL", _num(data["tot_today"]), data["tot_yield"],
                 data["tot_inv"]))
-    L.append("    %d plants · %s kWp · MTD %s kWh · vs exp %s"
-             % (len(data["rows"]), _num(data["tot_kwp"]),
+    L.append("    %d plants · %s kWp · %s %s kWh · vs exp %s"
+             % (len(data["rows"]), _num(data["tot_kwp"]), data["mtd"]["short"],
                 _num(data["tot_mtd"]), _pct(data["tot_vs_exp"])))
     L.append("")
     if data["issues"]:
@@ -811,10 +843,10 @@ def render_html(data: dict) -> str:
         tile % ("Yesterday", e(_num(data["tot_yday"])) + " kWh",
                 e(_lost_caption(data))),
         '<td style="width:10px"></td>',
-        tile % ("Month to date", e(_num(data["tot_mtd"])) + " kWh",
-                "through yesterday"),
+        tile % (e(data["mtd"]["title"]), e(_num(data["tot_mtd"])) + " kWh",
+                e(data["mtd"]["caption"])),
         '<td style="width:10px"></td>',
-        tile % ("MTD vs expected", e(_pct(data["tot_vs_exp"])),
+        tile % (e(data["mtd"]["short"]) + " vs expected", e(_pct(data["tot_vs_exp"])),
                 "weather-based"),
     ])
     trs = []
@@ -892,6 +924,11 @@ def render_html(data: dict) -> str:
     if data.get("in_hand"):
         issues_html += ('<p style="margin:10px 0 0;font-size:12px;color:#05847d">%s</p>'
                         % e(IN_HAND_NOTE % ", ".join(data["in_hand"])))
+    chk_html = ""
+    if data.get("self_check"):      # v410: never send a month figure that contradicts yesterday silently
+        chk_html = ('<p style="margin:12px 0 0;padding:10px 12px;background:#fdecec;border:1px solid #e6b3b3;'
+                    'border-radius:8px;font-size:12.5px;color:#8a1c1c"><b>Self-check failed</b> - the month '
+                    'figures in this mail are not reliable: ' + e("; ".join(data["self_check"])) + '</p>')
     return f'''<!doctype html><html><body style="margin:0;padding:0;
 background:#f2f5f8;font-family:'Segoe UI',Roboto,Arial,sans-serif;
 color:#243041">
@@ -922,7 +959,7 @@ color:#16324f;white-space:nowrap">{data["date"]} &#183;
 <tr><td style="background:#fbfcfe;border:1px solid #e3e8ee;
 border-top:none;padding:18px 22px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-<tr>{tiles}</tr></table>
+<tr>{tiles}</tr></table>{chk_html}
 <h3 style="margin:20px 0 6px;font-size:13px;letter-spacing:.05em;
 text-transform:uppercase;color:#5f6b7a">Plants</h3>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
@@ -934,7 +971,7 @@ text-transform:uppercase;color:#5f6b7a">Plants</h3>
 <td style="padding:4px 10px;text-align:right">kWh/kWp</td>
 <td style="padding:4px 10px;text-align:center">Inv</td>
 <td style="padding:4px 10px;text-align:right">Yday kWh</td>
-<td style="padding:4px 10px;text-align:right">MTD kWh</td>
+<td style="padding:4px 10px;text-align:right">{e(data["mtd"]["col"])}</td>
 <td style="padding:4px 10px;text-align:right">vs exp</td></tr>
 {"".join(trs)}</table>
 <h3 style="margin:20px 0 0;font-size:13px;letter-spacing:.05em;
@@ -960,6 +997,30 @@ def recipients():
     return [e for e, _ in subscriptions.only_portal(
         subscriptions.recipients_for("daily"),
         subscriptions.portal_emails())]
+
+
+MAIL_RECORD = os.environ.get("ARGIA_PERF_MAIL_RECORD", "/root/argia_logs/daily_perf_mail_last.json")
+
+
+def mail_record(data: dict, status: str) -> dict:
+    """v410 - what the mail said, for the portal watch (argia.alerts.portal_check.mail_findings): the watch
+    judged only portal pages, so the 1 Dec mail's empty month went out unnoticed. Pure."""
+    return {"date": data["date"], "time": data["time"], "status": status, "mtd": data["mtd"],
+            "tot_mtd": round(data["tot_mtd"], 2), "tot_yday": round(data["tot_yday"], 2),
+            "self_check": data.get("self_check") or [],
+            "rows": [{"key": r["key"], "mtd_kwh": round(r["mtd_kwh"], 2), "kwh_yday": r["kwh_yday"]}
+                     for r in data["rows"]]}
+
+
+def _write_record(data: dict, status: str) -> None:
+    import json
+    try:
+        tmp = MAIL_RECORD + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(mail_record(data, status), fh, indent=1, ensure_ascii=False)
+        os.replace(tmp, MAIL_RECORD)
+    except OSError as ex:          # the watch then reports the record missing - never block the mail
+        LOG.error("could not write %s: %s", MAIL_RECORD, ex)
 
 
 def main(argv=None) -> int:
@@ -1001,10 +1062,12 @@ def main(argv=None) -> int:
     rcpt = recipients()
     if not rcpt:
         LOG.warning("no enabled 'daily' subscribers - nothing sent")
+        _write_record(data, "no-recipients")
         return 0
     cfg = emailer.load_smtp()
     if not cfg:
         LOG.error("no SMTP config (/root/.argia_mail) - not sending")
+        _write_record(data, "no-smtp")
         return 1
     logo = logo_png()
     msg = emailer.build_html_email(
@@ -1012,8 +1075,12 @@ def main(argv=None) -> int:
         rcpt, images={"argialogo": (logo, "png")} if logo else None)
     if not emailer.send(msg, cfg):
         LOG.error("send FAILED")
+        _write_record(data, "send-failed")
         return 1
     LOG.info("sent to %d recipient(s)", len(rcpt))
+    _write_record(data, "sent")
+    if data.get("self_check"):
+        LOG.error("self-check failed: %s", "; ".join(data["self_check"]))
     return 0
 
 

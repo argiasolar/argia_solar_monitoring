@@ -280,7 +280,8 @@ def get_portfolio_overview(rows: Rows) -> dict:
     ps = plants(rows)
     live = _today_live(rows)
     t = today_mx()
-    mtd = _perf(rows, t.replace(day=1).isoformat(), t.isoformat())
+    last = t - dt.timedelta(days=1)          # v410: the month of the last closed day - all of it on the 1st
+    mtd = _perf(rows, last.replace(day=1).isoformat(), t.isoformat())
     d30 = _perf(rows, (t - dt.timedelta(days=30)).isoformat(), t.isoformat())
     alarms = _active_alarms(rows)
     out = []
@@ -305,6 +306,8 @@ def get_portfolio_overview(rows: Rows) -> dict:
             "totals": {"today_kwh": _r(sum(x["today_kwh"] or 0 for x in out)),
                        "current_kw": _r(sum(x.get("current_kw") or 0 for x in out)),
                        "active_alarms": len(alarms)},
+            "mtd_month": last.strftime("%Y-%m"),
+            "mtd_month_complete": (last + dt.timedelta(days=1)).day == 1,
             "source": {"tables": ["telemetry", "daily_production", "alert_state"],
                        **_freshness(rows)}}
 

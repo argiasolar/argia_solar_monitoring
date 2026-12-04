@@ -92,8 +92,8 @@ class TestSystemLogs:
 
     def test_parse_auth(self):
         a = SR.parse_auth(AUTH.splitlines(), SINCE)
-        assert a["ssh_ok"] == {"root from 192.0.2.10 (publickey SHA256:AbCdEfGhIjKlM)": 2,
-                               "zemel from 192.0.2.20 (password)": 1}
+        assert a["ssh_ok"] == [{"user": "root", "method": "publickey", "key": "SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz", "n": 2, "addresses": 1},
+                               {"user": "zemel", "method": "password", "key": "", "n": 1, "addresses": 1}]
         assert a["ssh_failed"] == 3
         assert a["ssh_failed_top"] == {"198.51.100.66": 2, "198.51.100.67": 1}
         assert a["sudo"] == ["2026-12-02 09:00 zemel: /usr/bin/systemctl restart nginx"]
@@ -102,10 +102,13 @@ class TestSystemLogs:
         """v417: Debian 13 (OpenSSH 9.8+) logs "sshd-session[pid]"; the first run on pio06 counted 0 sign-ins."""
         lines = ["2026-12-04T21:09:43+01:00 h sshd-session[20133]: Accepted publickey for root from 192.0.2.10 port 17575 ssh2: ED25519 SHA256:Zz",
                  "2026-12-04T21:09:44+01:00 h sshd-session[20134]: Failed password for invalid user test from 198.51.100.9 port 1 ssh2",
-                 "2026-12-04T21:09:45+01:00 h sshd-session[20135]: Invalid user oracle from 198.51.100.9 port 2"]
+                 "2026-12-04T21:09:45+01:00 h sshd-session[20135]: Invalid user oracle from 198.51.100.9 port 2",
+                 "2026-12-04T21:09:46+01:00 h sshd-session[20136]: error: maximum authentication attempts exceeded for root from 198.51.100.8 port 3 ssh2 [preauth]",
+                 "2026-12-04T21:09:46+01:00 h sshd-session[20136]: Disconnecting authenticating user root 198.51.100.8 port 3: Too many authentication failures [preauth]",
+                 "2026-12-04T21:10:43+01:00 h sshd-session[20140]: Accepted publickey for root from 192.0.2.77 port 17576 ssh2: ED25519 SHA256:Zz"]
         a = SR.parse_auth(lines, SINCE)
-        assert a["ssh_ok"] == {"root from 192.0.2.10 (publickey SHA256:Zz)": 1}
-        assert a["ssh_failed"] == 2 and a["ssh_failed_top"] == {"198.51.100.9": 2}
+        assert a["ssh_ok"] == [{"user": "root", "method": "publickey", "key": "SHA256:Zz", "n": 2, "addresses": 2}]
+        assert a["ssh_failed"] == 3 and a["ssh_failed_top"] == {"198.51.100.9": 2, "198.51.100.8": 1}   # one per attempt, not per line
 
     def test_logs_are_streamed_and_missing_files_skipped(self, tmp_path):
         (tmp_path / "a.log").write_text("one\ntwo\n")
@@ -126,7 +129,7 @@ def _quiet():
     return {"Prologis": SR.summarize_audit([("2026-11-30 14:00:01", "ana", "203.0.113.5", "login_ok", "ana")]), "MRP": None}
 
 
-AUTH0 = {"ssh_ok": {}, "ssh_failed": 0, "ssh_failed_top": {}, "sudo": []}
+AUTH0 = {"ssh_ok": [], "ssh_failed": 0, "ssh_failed_top": {}, "sudo": []}
 SCAN_OK = {"date": "2026-11-29 02:30", "rc": 0, "infected": [], "scanned_files": 51234}
 VAULT_OK = "initialised: yes, open: yes, mounted: yes, service: active"
 
@@ -155,6 +158,12 @@ class TestReport:
         _, att3 = SR.build_report("w", "p", {}, AUTH0, {}, {"rc": 2, "infected": []}, VAULT_OK)
         assert att3 == ["malware scan did not complete"]
 
+    def test_password_sign_in_is_a_point(self):
+        auth = dict(AUTH0, ssh_ok=[{"user": "zemel", "method": "password", "key": "", "n": 1, "addresses": 1}])
+        text, att = SR.build_report("w", "p", {}, auth, {}, SCAN_OK, VAULT_OK, known_keys=set())
+        assert att == ["SSH: password sign-in as zemel (the server should accept keys only)"]
+        assert "zemel, password: 1 sign-ins from 1 address(es)" in text
+
     def test_nine_failures_are_noise_ten_are_a_point(self):
         nine = [("t", "", "198.51.100.7", "login_fail", "")] * 9
         _, att = SR.build_report("w", "p", {"P": SR.summarize_audit(nine)}, AUTH0, {}, SCAN_OK, VAULT_OK)
@@ -171,7 +180,7 @@ def _world(tmp_path):
     c.commit()
     c.close()
     (tmp_path / "auth.log").write_text(dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.0+01:00")
-                                       + " h sshd[1]: Accepted publickey for root from 192.0.2.10 port 1 ssh2\n")
+                                       + " h sshd-session[1]: Accepted publickey for root from 192.0.2.10 port 1 ssh2: ED25519 SHA256:KeyOne\n")
     (tmp_path / "scan.json").write_text(json.dumps(SCAN_OK))
     return ["--out", str(tmp_path / "r.txt"), "--db", f"Prologis={db}", "--auth-log", str(tmp_path / "auth.log"),
             "--fail2ban-log", str(tmp_path / "none.log"), "--scan-file", str(tmp_path / "scan.json")]
@@ -182,8 +191,20 @@ class TestReviewMain:
         assert SR.main(["--no-mail"] + _world(tmp_path)) == 0
         text = (tmp_path / "r.txt").read_text()
         assert "Prologis platform: 1 sign-ins" in text and "signed in: ana x1" in text
-        assert "root from 192.0.2.10 (publickey): 1" in text
+        assert "root, key SHA256:KeyOne: 1 sign-ins from 1 address(es)" in text
+        assert "these keys are recorded as the known ones" in text
+        assert (tmp_path / "known_ssh_keys.txt").read_text() == "SHA256:KeyOne\n"
         assert "security review: " in capsys.readouterr().out
+
+    def test_a_new_ssh_key_is_flagged_once(self, tmp_path):
+        args = ["--no-mail"] + _world(tmp_path)
+        (tmp_path / "known_ssh_keys.txt").write_text("SHA256:OldKey\n")
+        SR.main(args)
+        text = (tmp_path / "r.txt").read_text()
+        assert "<< NEW KEY" in text and "a key not seen before signed in as root (SHA256:KeyOne)" in text
+        assert (tmp_path / "known_ssh_keys.txt").read_text() == "SHA256:KeyOne\nSHA256:OldKey\n"
+        SR.main(args)
+        assert "NEW KEY" not in (tmp_path / "r.txt").read_text()
 
     def test_mails_the_security_owner(self, tmp_path, monkeypatch):
         from argia.alerts import emailer

@@ -344,7 +344,7 @@ def page(title: str, body: str, on: str = "", sample: bool = False, wide: bool =
            f'<details class="um"><summary>{UI.e(u.get("name") or u.get("username", ""))}</summary><div class="menu">{users_link}'
            f'<a href="/security/" class="{"on" if on == "security" else ""}">{tt("Security", "Seguridad")}</a>'
            f'<a href="/logout">{tt("Sign out", "Salir")}</a></div></details></div>')
-    banner = (f'<div class="sample">{tt("SAMPLE DATA - simulated production until Prologis grants ARGIA access to the SolarEdge / Hark accounts. Sites, sizes and locations are real.", "DATOS DE MUESTRA - producción simulada hasta que Prologis otorgue a ARGIA acceso a SolarEdge / Hark. Sitios, tamaños y ubicaciones son reales.")}</div>'
+    banner = (f'<div class="sample">{tt("DEMO - SAMPLE DATA, not actual plant data: power, energy, yield, PR, availability and alarms are simulated until Prologis grants ARGIA access to the SolarEdge / Hark accounts. Sites, sizes and locations are real.", "DEMO - DATOS DE MUESTRA, no son datos reales de las plantas: potencia, energía, rendimiento, PR, disponibilidad y alarmas son simulados hasta que Prologis otorgue a ARGIA acceso a SolarEdge / Hark. Sitios, tamaños y ubicaciones son reales.")}</div>'
               if sample else "")
     pl = _logo()
     html_ = f"""<!doctype html><html lang="{tt.lang}"><head><meta charset="utf-8">
@@ -359,6 +359,15 @@ def page(title: str, body: str, on: str = "", sample: bool = False, wide: bool =
 <span>{tt("Times in Mexico City time", "Horas en tiempo de Ciudad de México")}</span><a href="/security/">{tt("Security & data", "Seguridad y datos")}</a>{privacy_link(tt)}</div>
 </body></html>"""
     return Response(html_, mimetype="text/html")
+
+
+def demo_tag(tt) -> str:
+    """v413 (Tomasz, 4 Dec 2026: "mark the monitoring part with a info that this is only DEMO and is not presenting
+    actual data"): the tag on every monitoring figure while the metering is simulated (argia.prologis.metering)."""
+    if M.source_for(None) != M.SAMPLE:
+        return ""
+    return (f'<span class="pill s-warn" style="font-weight:800" title="{tt("Simulated figures - not actual plant data", "Cifras simuladas - no son datos reales de la planta")}">'
+            f'DEMO · {tt("not actual data", "no son datos reales")}</span>')
 
 
 def privacy_link(tt) -> str:
@@ -850,14 +859,14 @@ def home():
                    f'<span><b>{an["below_min"]}</b>&nbsp;<a href="/assets/spares/">{tt("spare parts below minimum", "refacciones bajo mínimo")}</a></span></div></div>')
     body = f"""<div class="hero"><div class="glow"></div><div class="k">{UI.e(rg.portfolio.get("market", "Mexico City"))} · {tt("Rooftop solar portfolio", "Portafolio solar en techos")}</div>
 <h1>{greeting(now.hour, tt)}{", " + UI.e((g.user or {}).get("name", "").split(" ")[0]) if (g.user or {}).get("name") else ""}.</h1>
-<div class="sub"><span class="live-dot"></span>{tt("Live", "En vivo")} · {now.strftime("%d %b %Y %H:%M")} · {k["operating"]} {tt("operating sites", "sitios operando")} · {UI.num(k["kwp"] / 1000, 2)} MWp {tt("under ARGIA care", "a cargo de ARGIA")}</div>
+<div class="sub">{demo_tag(tt)} <span class="live-dot"></span>{tt("Live", "En vivo")} · {now.strftime("%d %b %Y %H:%M")} · {k["operating"]} {tt("operating sites", "sitios operando")} · {UI.num(k["kwp"] / 1000, 2)} MWp {tt("under ARGIA care", "a cargo de ARGIA")}</div>
 <div class="kpis"><div class="kpi"><div class="l">{tt("Power now", "Potencia ahora")}</div><div class="v" id="kw">{UI.num(k["kw_now"] / 1000, 2)}<small>MW</small></div><div class="d">{tt("of", "de")} {UI.num(k["kwp_operating"] / 1000, 2)} MWp</div></div>
 <div class="kpi"><div class="l">{tt("Energy today", "Energía hoy")}</div><div class="v" id="kwh">{UI.num(k["kwh_today"] / 1000, 2)}<small>MWh</small></div><div class="d">{tt("so far", "hasta ahora")}</div></div>
 <div class="kpi"><div class="l">{tt("Last 30 days", "Últimos 30 días")}</div><div class="v">{UI.num(k["mwh_30d"], 0)}<small>MWh</small></div><div class="d">{UI.num(k["co2_t_30d"], 0)} t CO₂ {tt("avoided", "evitadas")}</div></div>
 <div class="kpi"><div class="l">{tt("Availability 30 d", "Disponibilidad 30 d")}</div><div class="v">{k["availability_30d"] * 100:.2f}<small>%</small></div><div class="d">{tt("MSA method, >150 W/m²", "Método MSA, >150 W/m²")}</div></div>
 <div class="kpi"><div class="l">{tt("Performance ratio", "Performance ratio")}</div><div class="v">{k["pr_30d"] * 100:.1f}<small>%</small></div><div class="d">{tt("30-day, weighted", "30 días, ponderado")}</div></div>
 <div class="kpi"><div class="l">{tt("Open tickets", "Tickets abiertos")}</div><div class="v">{len(tks)}</div><div class="d">{k["alerts"]} {tt("live alerts", "alertas en vivo")} · {len(S.open_orders(c))} {tt("service orders", "órdenes de servicio")}</div></div></div></div>
-<div class="grid g2"><div class="card"><h2>{tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
+<div class="grid g2"><div class="card"><h2>{tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
 <div class="card"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div></div>
 <div class="grid g2"><div class="card"><h2>{tt("Where your energy is made", "Dónde se produce su energía")}<span class="r"><a href="/map/">{tt("Full map", "Mapa completo")} ›</a></span></h2>{map_block(rg, lv, "mini-map", projects=False)}</div>
 <div><div class="card"><h2>{tt("Open tickets", "Tickets abiertos")}<span class="r"><a href="/tickets/">{tt("All", "Todos")} ›</a></span></h2><table class="t">{trows}</table></div>
@@ -929,6 +938,7 @@ def sites():
     op = rg.operating
     yday = now.date() - dt.timedelta(days=1)
     pcache = {v.site.code: v for v in prog_views()} if prog_on() else {}      # v412
+    places = site_places(rg) if prog_on() else {}                               # v413: the Prologis lists
     for s in sorted(rg.sites, key=lambda x: (not x.operating, x.market or "MEXICO", x.park, x.code)):
         x = lv[s.code]
         if s.operating:
@@ -943,11 +953,14 @@ def sites():
             extra = f'<td class="n" colspan="4"><span class="muted small">PTO {UI.e(s.pto)}</span></td>'
         sub = " · ".join(x for x in (s.code, UI.e(s.city), UI.e(s.customer)) if x)
         need_ = "".join(f' <span class="pill s-lime" title="{UI.e(tt(*SCOPE_LBL[k]))}">{UI.e(tt(*SCOPE_LBL[k]))[:1]}</span>' for k in R.SCOPES if k in s.scope)
-        rows += (f'<tr><td><a href="/sites/{s.code}/"><b>{UI.e(s.name)}</b></a>{need_}{_site_prog_pill(s.code, tt, pcache)}<div class="small muted">{sub}</div></td>'
+        pl_ = places.get(s.code)
+        lk_ = (" ".join(pl_.lists) + (" both" if pl_.lists == ("om", "epc") else "")) if pl_ else ""
+        rows += (f'<tr data-l="{lk_}"><td><a href="/sites/{s.code}/"><b>{UI.e(s.name)}</b></a>{need_}{_site_prog_pill(s.code, tt, pcache)}'
+                 f'{(" " + _list_chips(pl_, tt)) if pl_ else ""}<div class="small muted">{sub}</div></td>'
                  f'<td>{UI.status_pill(x.status, tt)}</td><td class="n">{UI.num(s.kwp, 0)}</td><td class="n">{UI.num(x.kw_now)}</td>'
                  f'<td class="n">{UI.num(x.kwh_today)}</td>{extra}</tr>')
     body = f"""<div class="kick">{tt("Sites", "Sitios")}</div><h1 class="pt">{tt("Every rooftop, live", "Cada techo, en vivo")}</h1>{_sites_tabs("list", tt)}
-<div class="card" style="margin-top:12px;overflow-x:auto"><table class="t"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Status", "Estado")}</th><th class="n">kWp</th><th class="n">kW {tt("now", "ahora")}</th>
+<div class="card" style="margin-top:12px;overflow-x:auto">{_list_tabs(PG.list_counts(places), tt, "stab") if places else ""}<p class="small" style="margin:0 0 6px">{demo_tag(tt)} {tt("Status, power, energy, yield, PR and availability below are simulated.", "Estado, potencia, energía, rendimiento, PR y disponibilidad abajo son simulados.")}</p><table class="t" id="stab"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Status", "Estado")}</th><th class="n">kWp</th><th class="n">kW {tt("now", "ahora")}</th>
 <th class="n">kWh {tt("today", "hoy")}</th><th class="n">MWh 30 d</th><th class="n">{tt("Yield", "Rendimiento")} kWh/kWp·d</th><th class="n">PR 30 d</th><th class="n">{tt("Avail.", "Disp.")} 30 d</th></tr>{rows}</table></div>"""
     return page(tt("Sites", "Sitios"), body, "sites", sample=True)
 
@@ -976,10 +989,10 @@ def site_page(code):
         irr = sum(d.irr_kwh_m2 for d in h)
         donuts = (f'<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">{UI.donut(av, UI.TEAL, label=f"{av * 100:.1f}%")}<div><b>{tt("Availability", "Disponibilidad")}</b><div class="small muted">30 d · MSA</div></div>'
                   f'{UI.donut(e30 / (s.kwp * irr) if irr else 0, UI.SKY, label=f"{(e30 / (s.kwp * irr) if irr else 0) * 100:.0f}%")}<div><b>PR</b><div class="small muted">30 d</div></div></div>')
-        live_cards = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy")}<span class="r">{UI.status_pill(x.status, tt)}</span></h2>{curve}
+        live_cards = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy")} {demo_tag(tt)}<span class="r">{UI.status_pill(x.status, tt)}</span></h2>{curve}
 <div class="small muted">{tt("Last reading", "Última lectura")} {x.last_seen or "-"} · {UI.num(x.kwh_today)} kWh {tt("today", "hoy")}</div></div>
-<div class="card"><h2>{tt("Health", "Salud")}</h2>{donuts}<p class="small muted" style="margin-top:12px">{tt("Specific yield 30 d", "Rendimiento específico 30 d")}: <b>{UI.num(e30 / s.kwp, 0)} kWh/kWp</b> · {UI.num(e30 / 1000, 1)} MWh</p></div></div>
-<div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")}<span class="r muted">{tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>"""
+<div class="card"><h2>{tt("Health", "Salud")} {demo_tag(tt)}</h2>{donuts}<p class="small muted" style="margin-top:12px">{tt("Specific yield 30 d", "Rendimiento específico 30 d")}: <b>{UI.num(e30 / s.kwp, 0)} kWh/kWp</b> · {UI.num(e30 / 1000, 1)} MWh</p></div></div>
+<div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")} {demo_tag(tt)}<span class="r muted">{tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>"""
     else:
         live_cards = f'<div class="card" style="margin-top:16px"><h2>{tt("Not yet in operation", "Aún no en operación")}</h2><p>{tt("Permission to Operate planned", "Permiso de operación planeado")}: <b>{UI.e(s.pto)}</b>. {tt("Monitoring starts at the ARGIA onboarding inspection.", "El monitoreo inicia con la inspección de onboarding de ARGIA.")}</p></div>'
     st_lbl = dict((k, tt(en, es)) for k, en, es in S.TICKET_STATUSES + CAT.ORDER_STATUSES)
@@ -998,7 +1011,7 @@ def site_page(code):
     body = f"""<div class="kick">{UI.e(s.park)} · {UI.e(s.city)}</div><h1 class="pt">{UI.e(s.name)}</h1>
 <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 4px"><span class="chip">{s.code}</span><span class="chip">{UI.num(s.kwp, 1) + " kWp" if s.kwp else tt("kWp to confirm", "kWp por confirmar")}</span><span class="chip">PTO {UI.e(s.pto)}</span>
 <span class="chip">{UI.e(s.monitoring)}</span><span class="chip">{UI.e(s.address)}</span>{_loc_chip(s, tt)}</div>{PROGRAM_CSS if in_prog else ""}{_site_file_nav(s, tt, in_prog)}
-{_program_card(s, tt) if in_prog else ""}{_service_card(s, tt)}<div id="monitoring"></div>{live_cards}
+{_program_card(s, tt) if in_prog else _tbc_card(tt)}{_service_card(s, tt)}<div id="monitoring"></div>{live_cards}
 <div class="grid g2e"><div class="card" id="tickets"><h2>{tt("Tickets", "Tickets")}<span class="r"><a class="btn sm ghost" href="/shop/">{tt("Order a service", "Pedir servicio")}</a> <a class="btn sm" href="/tickets/new?site={s.code}">{tt("New", "Nuevo")}</a></span></h2><table class="t">{trs}</table></div>
 <div class="card" id="documents"><h2>{tt("Documents", "Documentos")}<span class="r"><a href="/docs/?site={s.code}">{tt("Folder", "Carpeta")} ›</a></span></h2><table class="t">{drs}</table></div></div>
 <div class="card" style="margin-top:16px" id="equipment"><h2>{tt("Equipment", "Equipos")}<span class="r"><a href="/assets/?site={s.code}">{tt("Register", "Registro")} ›</a></span></h2>{eq_html}</div>
@@ -5881,6 +5894,48 @@ def prog_views(code: Optional[str] = None) -> List[PG.SiteView]:
     return PG.build(sites, PG.step_rows(c, PROGRAM_ID, code), PG.findings(c, PROGRAM_ID, code), today_mx(), prog_end())
 
 
+def site_places(rg: R.Registry) -> Dict[str, PG.Placement]:
+    """v413: every registry site's place - O&M list, EPC list, both (to confirm) or none (TBC)."""
+    c = db()
+    rows = {x.code: x for x in PG.load_sites(c, PROGRAM_ID)}
+    ch = PG.list_choices(c, PROGRAM_ID)
+    return {s_.code: PG.placement(rows.get(s_.code), ch.get(s_.code)) for s_ in rg.sites}
+
+
+def list_meta(key: str, tt) -> Tuple[str, str]:
+    """(label, 'owner · source') of a list; the owner and source come from the server-only program file."""
+    m = ((PG.load_file() or {}).get("lists") or {}).get(key, {})
+    sub = " · ".join(x for x in (m.get("owner", ""), m.get("source", "")) if x)
+    return tt(*PG.LIST_LBL[key]), sub
+
+
+def _list_chips(pl: PG.Placement, tt) -> str:
+    out = []
+    for k in pl.lists:
+        out.append(f'<span class="pill {"s-ok" if k == "om" else "s-info" if k == "epc" else "s-off"}">{UI.e({"om": "O&M", "epc": "EPC", "tbc": "TBC"}[k])}</span>')
+    if pl.pending:
+        out.append(f'<div class="small" style="color:#a8690c">{tt("on both lists - to confirm", "en ambas listas - por confirmar")} · {tt("proposed: O&M", "propuesto: O&M")}</div>')
+    elif pl.choice:
+        out.append(f'<div class="small muted">{tt("confirmed by", "confirmado por")} {UI.e(pl.decided_by)}</div>')
+    return " ".join(x for x in out if x.startswith("<span")) + "".join(x for x in out if x.startswith("<div"))
+
+
+def _list_tabs(counts: Dict[str, int], tt, target: str) -> str:
+    """Tabs that show one list at a time (client side); ``target`` is the table id."""
+    tabs = [("", tt("All", "Todos"), sum(counts[k] for k in ("om", "epc", "tbc")) - counts["both"], "")]
+    for k in ("om", "epc", "both", "tbc"):
+        lbl, sub = list_meta(k, tt)
+        tabs.append((k, lbl, counts[k], sub))
+    btn = "".join(f'<button type="button" class="tab{" on" if not k else ""}" data-l="{k}" title="{UI.e(sub)}">{UI.e(lbl)} <b>{n}</b>'
+                  + (f'<div class="small muted" style="font-weight:600">{UI.e(sub)}</div>' if sub else "") + "</button>"
+                  for k, lbl, n, sub in tabs)
+    return (f'<div class="tabs noprint" id="{target}_tabs" style="margin-top:0">{btn}</div>'
+            f'<p class="small muted" style="margin:2px 0 8px">{tt("A site on both source lists shows on both sides until Prologis confirms where it stays (proposed: O&M - a plant the O&M team knows should already be handed over).", "Un sitio en ambas listas aparece en los dos lados hasta que Prologis confirme dónde queda (propuesto: O&M - una planta que conoce el equipo de O&M ya debería estar entregada).")}</p>'
+            f'<script>(function(){{var T=document.getElementById("{target}_tabs");T.querySelectorAll(".tab").forEach(function(b){{b.addEventListener("click",function(){{'
+            f'T.querySelectorAll(".tab").forEach(function(x){{x.classList.remove("on");}});b.classList.add("on");var t=document.getElementById("{target}");t.dataset.list=b.dataset.l;'
+            f'if(t.refilter)t.refilter();else t.querySelectorAll("tr[data-l]").forEach(function(r){{r.style.display=(!b.dataset.l||(" "+r.dataset.l+" ").indexOf(" "+b.dataset.l+" ")>=0)?"":"none";}});}});}});}})();</script>')
+
+
 def _step_lbl(k: str, tt) -> str:
     en, es, _ph, _kind = PG.STEP[k]
     return tt(en, es)
@@ -5946,7 +6001,8 @@ def program_page():
         return f'<div class="kpi"{f" id={sid}" if sid else ""}><div class="l">{label}</div><div class="v">{value}</div><div class="d">{sub}</div></div>'
     visits_planned = sum(d["planned"] for d in svc.values())
     visits_done = sum(d["done"] for d in svc.values())
-    tiles = [tile(tt("Sites", "Sitios"), k["sites"], f'{k["pm_sites"]} {tt("maintenance", "mantenimiento")} · {k["completion_sites"]} {tt("completion", "terminación")}'),
+    lc_ = PG.list_counts(site_places(rg))
+    tiles = [tile(tt("Sites", "Sitios"), k["sites"], f'O&M {lc_["om"]} · EPC {lc_["epc"]} · {tt("both", "ambas")} {lc_["both"]} ({lc_["pending"]} {tt("to confirm", "por confirmar")}) · TBC {lc_["tbc"]}'),
              tile(tt("Site visits", "Visitas"), f'{visits_done}<small>/ {visits_planned}</small>',
                   " · ".join(f'{PG.SERVICE_CODE[s_]} {svc[s_]["done"]}/{svc[s_]["planned"]}' for s_ in PG.SERVICES if s_ in svc)),
              tile(tt("Reports delivered", "Reportes entregados"), f'{k["reports_done"]}<small>/ {k["reports_done"] + k["reports_due"]}</small>',
@@ -5996,18 +6052,30 @@ def program_page():
         pct = d["done"] / d["steps"] if d["steps"] else 0
         mk += (f'<tr><td><b>{UI.e(m)}</b></td><td class="n">{d["sites"]}</td><td style="min-width:140px"><div class="pbar"><i style="width:{pct * 100:.0f}%"></i></div></td>'
                f'<td class="n">{pct * 100:.0f}%</td><td class="n">{d["complete"]}</td><td class="n">{d["late"] or "-"}</td></tr>')
-    # the table
+    # the table (v413: every row knows its list; the sites on no list are rows too)
+    places = site_places(rg)
+    lcount = PG.list_counts(places)
     trs = ""
     for sv in sorted(views, key=lambda x: (x.site.market, min((v.planned_from for v in x.views if v.planned_from), default="9"), x.site.code)):
         s = sv.site
         rs = rg.site(s.code)
         progs = " ".join(f'<span class="chip" style="font-size:11px;padding:1px 7px">{lbl}</span>' for lbl, on in
                          ((tt("Maintenance", "Mantenimiento"), s.in_pm), (tt("Completion", "Terminación"), s.in_completion)) if on)
-        trs += (f'<tr data-m="{UI.e(s.market)}" data-p="{sv.phase}" data-q="{UI.e((s.code + " " + names.get(s.code, "") + " " + (rs.customer if rs else "")).lower())}">'
+        pl = places.get(s.code) or PG.placement(s)
+        lkeys = " ".join(pl.lists) + (" both" if pl.lists == ("om", "epc") else "")
+        trs += (f'<tr data-l="{lkeys}" data-m="{UI.e(s.market)}" data-p="{sv.phase}" data-q="{UI.e((s.code + " " + names.get(s.code, "") + " " + (rs.customer if rs else "")).lower())}">'
                 f'<td><a href="/sites/{s.code}/"><b>{UI.e(names.get(s.code, s.code))}</b></a><div class="small muted">{s.code}{(" · " + UI.e(rs.customer)) if rs and rs.customer else ""}</div></td>'
-                f'<td>{UI.e(s.market)}<div class="small muted">{UI.e(s.team)} · {UI.e(s.priority or "-")}</div></td><td>{progs}</td><td>{_dots(sv, tt)}</td>'
+                f'<td>{UI.e(s.market)}<div class="small muted">{UI.e(s.team)} · {UI.e(s.priority or "-")}</div></td><td>{_list_chips(pl, tt)}</td><td>{progs}</td><td>{_dots(sv, tt)}</td>'
                 f'<td>{_phase_pill(sv.phase, tt)}<div class="pbar" style="margin-top:5px"><i style="width:{sv.progress * 100:.0f}%"></i></div></td>'
                 f'<td>{_next_txt(sv, tt)}</td><td class="n">{sv.late or "-"}</td><td>{_fnd_txt(sv.open_findings)}</td></tr>')
+    in_prog = {sv.site.code for sv in views}
+    for x in sorted((x for x in rg.sites if x.code not in in_prog), key=lambda x: (x.market, x.code)):
+        mk_ = {"MEXICO": "Mexico City", "JUAREZ": "Ciudad Juarez"}.get((x.market or "MEXICO").upper(), (x.market or "").title())
+        trs += (f'<tr data-l="tbc" data-m="{UI.e(mk_)}" data-p="tbc" data-q="{UI.e((x.code + " " + x.name + " " + x.customer).lower())}">'
+                f'<td><a href="/sites/{x.code}/"><b>{UI.e(x.name)}</b></a><div class="small muted">{x.code}{(" · " + UI.e(x.customer)) if x.customer else ""}</div></td>'
+                f'<td>{UI.e(mk_ or x.city)}</td><td>{_list_chips(places[x.code], tt)}</td><td colspan="6" class="small muted">'
+                f'{tt("Known to ARGIA, on neither Prologis list - status to confirm", "Conocido por ARGIA, en ninguna lista de Prologis - estado por confirmar")}'
+                f'{(" · PTO " + UI.e(x.pto)) if x.pto else ""}</td></tr>')
     mopts = "".join(f'<option value="{UI.e(m)}">{UI.e(m)}</option>' for m in sorted(k["by_market"]))
     popts = "".join(f'<option value="{p}">{UI.e(tt(en, es))} ({k["by_phase"].get(p, 0)})</option>' for p, en, es in PG.PHASES if k["by_phase"].get(p))
     legend = " ".join(f'<span class="pdot {st}" style="display:inline-flex">{lbl}</span> {UI.e(tt(*STATE_LBL[st]))}' for st, lbl in
@@ -6021,14 +6089,15 @@ def program_page():
 <div class="card"><h2>{tt("In the field - next 10 working days", "En campo - próximos 10 días hábiles")}<span class="r"><a href="/program/visits.ics">{tt("Add to calendar", "Agregar al calendario")} (.ics)</a></span></h2><div style="max-height:330px;overflow:auto"><table class="t">{ag}</table></div></div></div>
 <div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Progress by market", "Avance por mercado")}</h2><table class="t"><tr><th>{tt("Market", "Mercado")}</th><th class="n">{tt("Sites", "Sitios")}</th><th>{tt("Steps done", "Pasos hechos")}</th><th class="n">%</th><th class="n">{tt("Complete", "Completos")}</th><th class="n">{tt("Late", "Atrasados")}</th></tr>{mk}</table></div>
 <div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("All sites", "Todos los sitios")}<span class="r"><a class="btn sm ghost" href="/program/export.csv">CSV</a></span></h2>
-<div class="row noprint" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><input id="pq" placeholder="{tt("Search site, code, tenant", "Buscar sitio, código, inquilino")}" style="width:240px">
+{_list_tabs(lcount, tt, "ptab")}<div class="row noprint" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><input id="pq" placeholder="{tt("Search site, code, tenant", "Buscar sitio, código, inquilino")}" style="width:240px">
 <select id="pm" style="width:auto"><option value="">{tt("All markets", "Todos los mercados")}</option>{mopts}</select><select id="pp" style="width:auto"><option value="">{tt("All stages", "Todas las etapas")}</option>{popts}</select><span id="pn" class="small muted" style="align-self:center"></span></div>
-<table class="t" id="ptab"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Market", "Mercado")}</th><th>{tt("Programs", "Programas")}</th><th>{tt("Steps", "Pasos")}</th><th>{tt("Stage", "Etapa")}</th><th>{tt("Next", "Siguiente")}</th><th class="n">{tt("Late", "Atraso")}</th><th>{tt("Findings", "Hallazgos")}</th></tr>{trs}</table>
+<table class="t" id="ptab"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Market", "Mercado")}</th><th>{tt("List", "Lista")}</th><th>{tt("Programs", "Programas")}</th><th>{tt("Steps", "Pasos")}</th><th>{tt("Stage", "Etapa")}</th><th>{tt("Next", "Siguiente")}</th><th class="n">{tt("Late", "Atraso")}</th><th>{tt("Findings", "Hallazgos")}</th></tr>{trs}</table>
 <p class="small muted" style="margin-top:8px">{legend}</p><p class="small muted">{keys}</p></div>
 <script>(function(){{var q=document.getElementById('pq'),m=document.getElementById('pm'),p=document.getElementById('pp'),n=document.getElementById('pn');
-function f(){{var a=q.value.toLowerCase(),b=m.value,c=p.value,k=0;document.querySelectorAll('#ptab tr[data-m]').forEach(function(r){{
-var ok=(!a||r.dataset.q.indexOf(a)>=0)&&(!b||r.dataset.m===b)&&(!c||r.dataset.p===c);r.style.display=ok?'':'none';if(ok)k++;}});n.textContent=k+' {tt("sites", "sitios")}';}}
-q.addEventListener('input',f);m.addEventListener('change',f);p.addEventListener('change',f);f();}})();</script>"""
+var T=document.getElementById('ptab');
+function f(){{var a=q.value.toLowerCase(),b=m.value,c=p.value,l=T.dataset.list||'',k=0;T.querySelectorAll('tr[data-m]').forEach(function(r){{
+var ok=(!a||r.dataset.q.indexOf(a)>=0)&&(!b||r.dataset.m===b)&&(!c||r.dataset.p===c)&&(!l||(' '+r.dataset.l+' ').indexOf(' '+l+' ')>=0);r.style.display=ok?'':'none';if(ok)k++;}});n.textContent=k+' {tt("sites", "sitios")}';}}
+T.refilter=f;q.addEventListener('input',f);m.addEventListener('change',f);p.addEventListener('change',f);f();}})();</script>"""
     return page(tt("Program", "Programa"), body, "program")
 
 
@@ -6077,6 +6146,8 @@ def _program_card(s: R.Site, tt) -> str:
     head = [(tt("Stage", "Etapa"), _phase_pill(sv.phase, tt)), (tt("Priority", "Prioridad"), UI.e(p.priority or "-")),
             (tt("Team", "Equipo"), UI.e(p.team or "-")), (tt("Programs", "Programas"), " + ".join(
                 lbl for lbl, on in ((tt("Maintenance", "Mantenimiento"), p.in_pm), (tt("Completion", "Terminación"), p.in_completion)) if on))]
+    pl = PG.placement(p, PG.list_choices(c, PROGRAM_ID).get(p.code))
+    head.insert(0, (tt("List", "Lista"), _list_chips(pl, tt)))
     if p.pl_stage:
         head.append((tt("Prologis project stage", "Etapa del proyecto Prologis"), UI.e(p.pl_stage)))
     if p.energy_id:
@@ -6143,10 +6214,21 @@ def _program_card(s: R.Site, tt) -> str:
                       f'<tr><td class="muted">IVA 16%</td><td class="n muted">{_mxn(tot * 0.16)}</td></tr><tr><td class="muted">{tt("Total with IVA", "Total con IVA")}</td><td class="n muted">{_mxn(tot * 1.16)}</td></tr></table>'
                       + (f'<p class="small muted" style="margin-top:6px">{tt("FM building", "Edificio en FM")}: {UI.e(p.fm_name)}</p>' if p.fm_name else "")
                       + (f'<p class="small" style="margin-top:6px"><b>{tt("ARGIA note", "Nota ARGIA")}:</b> {UI.e(p.note)}</p>' if p.note and work else "") + "</div>")
+    confirm = ""
+    if S.can(role, "program_decide") and (pl.pending or pl.choice or (p.in_pm and p.in_completion)):
+        opts = "".join(f'<option value="{k_}" {"selected" if (pl.choice or PG.PROPOSED) == k_ else ""}>{UI.e(lbl_)}</option>' for k_, lbl_ in (
+            ("om", tt("O&M - handed over (proposed)", "O&M - entregado (propuesto)")), ("epc", tt("EPC - still to hand over", "EPC - aún por entregar")),
+            ("both", tt("Both - handed over, completion work still open", "Ambas - entregado, con trabajos de terminación abiertos"))))
+        confirm = (f'<form method="post" action="/program/{s.code}/list" class="noprint act" style="border-color:var(--sky);background:#f1f9fd">{csrf_field()}'
+                   f'<b>{tt("Where does this site stay?", "¿Dónde queda este sitio?")}</b> <span class="small muted">{tt("It is on both Prologis lists.", "Está en ambas listas de Prologis.")}</span>'
+                   f'<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:end;margin-top:6px"><select name="choice" style="width:auto">{opts}</select>'
+                   f'<input name="note" maxlength="300" placeholder="{tt("Note (optional)", "Nota (opcional)")}" style="max-width:260px"><button class="btn sm">{tt("Confirm", "Confirmar")}</button>'
+                   + (f'<button class="btn sm ghost" name="choice" value="">{tt("Back to the source lists", "Volver a las listas de origen")}</button>' if pl.choice else "")
+                   + "</div></form>")
     pct = sv.progress * 100
     flash_ = (f'<p class="small" style="color:{"var(--red)" if request.args.get("perr") else "var(--teal)"}"><b>{UI.e(msg)}</b></p>' if msg else "")
     return f"""<div class="card" style="margin-top:16px" id="program"><h2>{UI.e(prog_title(tt))}<span class="r"><a href="/program/">{tt("All sites", "Todos los sitios")} ›</a></span></h2>{flash_}
-<div style="display:flex;gap:22px;flex-wrap:wrap;margin:4px 0 10px">{facts}</div>
+<div style="display:flex;gap:22px;flex-wrap:wrap;margin:4px 0 10px">{facts}</div>{confirm}
 <div style="display:flex;gap:10px;align-items:center"><div class="pbar" style="flex:1"><i style="width:{pct:.0f}%"></i></div><span class="small"><b>{pct:.0f}%</b> {tt("of the steps done", "de los pasos hechos")}</span></div>
 <div style="overflow-x:auto;margin-top:10px"><table class="t ptl"><tr><th>{tt("Step", "Paso")}</th><th>{tt("Planned", "Planeado")}</th><th>{tt("Due", "Vence")}</th><th>{tt("Done", "Hecho")}</th><th>{tt("Status", "Estado")}</th><th>{tt("Evidence", "Evidencia")}</th><th class="noprint"></th></tr>{rows}</table></div>
 <p class="small muted" style="margin-top:6px">{tt("Reports are due 10 working days after the last day of the visit, quotations 3 working days after the survey (Mon-Fri, without Mexican public holidays, 24 and 31 December). wd = working days.", "Los reportes vencen 10 días hábiles después del último día de la visita, las cotizaciones 3 días hábiles después del levantamiento (lun-vie, sin feriados de ley, 24 y 31 de diciembre). dh = días hábiles.")}</p></div>
@@ -6248,6 +6330,21 @@ def program_decide(code):
     return _prog_back(s.code, tt("Quotation approved.", "Cotización aprobada.") if ok else tt("Quotation declined.", "Cotización rechazada."))
 
 
+@app.post("/program/<code>/list")
+def program_list(code):
+    """v413: Prologis (or ARGIA's administrator on its word) confirms which list a cross-matched site stays on."""
+    need("program_decide")
+    tt = t()
+    s = reg().site(code) or abort(404)
+    c = db()
+    try:
+        PG.confirm_list(c, PROGRAM_ID, PG.site_row(c, PROGRAM_ID, s.code), request.form.get("choice", ""), g.user["username"], ip(),
+                        request.form.get("note", ""))
+    except PG.Invalid as exc:
+        return _prog_back(s.code, str(exc), err=True)
+    return _prog_back(s.code, tt("List confirmed.", "Lista confirmada."))
+
+
 @app.post("/program/<code>/finding")
 def program_finding(code):
     need("program_work")
@@ -6275,6 +6372,14 @@ def program_finding_status(fid: int):
     except PG.Invalid:
         abort(400)
     return redirect(f"/sites/{code}/#findings")
+
+
+def _tbc_card(tt) -> str:
+    """v413: a site ARGIA knows that is on neither Prologis list."""
+    if not prog_on():
+        return ""
+    return (f'<div class="card" style="margin-top:16px;border-color:#f3d6a2;background:#fffaf0" id="program"><h2>{tt("On no Prologis list - TBC", "En ninguna lista de Prologis - por confirmar")}'
+            f'<span class="r"><span class="pill s-off">TBC</span></span></h2><p class="small">{tt("This site is in ARGIA&#39;s register but on neither the O&M list (handed over) nor the EPC list (to commission and hand over). Prologis to confirm its status.", "Este sitio está en el registro de ARGIA pero en ninguna de las dos listas: O&M (entregado) ni EPC (por poner en marcha y entregar). Prologis debe confirmar su estado.")}</p></div>')
 
 
 def _site_file_nav(s: R.Site, tt, in_prog: bool) -> str:

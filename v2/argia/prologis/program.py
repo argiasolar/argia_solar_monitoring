@@ -102,6 +102,9 @@ CREATE TABLE IF NOT EXISTS prog_findings (
   due TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', doc_id INTEGER,
   created_by TEXT NOT NULL, created_utc TEXT NOT NULL, closed_utc TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS prog_findings_site ON prog_findings (program, code);
+CREATE TABLE IF NOT EXISTS prog_list_choice (
+  program TEXT NOT NULL, code TEXT NOT NULL, choice TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  decided_by TEXT NOT NULL, decided_utc TEXT NOT NULL, PRIMARY KEY (program, code));
 """
 
 
@@ -751,3 +754,82 @@ def merge_sites(reg_data: dict, new_sites: Iterable[dict]) -> Tuple[dict, List[s
             have.add(code)
             added.append(code)
     return out, added
+
+
+# ------------------------------------------------------------------ v413: the two Prologis lists (Tomasz, 4 Dec 2026)
+# "1. plants that have been already handed over to [the O&M] team and are considered for O&M 2. plants that are
+# still in EPC and are about to be commissioned, interconnected and handed over ... If there is a cross match,
+# probably we should have them on both sides, and get the exact confirmation where they should stay (my guess under
+# [O&M] ...) 3. if we know about the plants that are not part of any list, lets keep them as third list TBC".
+# Who owns each list (names, sources) is in the server-only program file under "lists".
+LISTS = [("om", "O&M - handed over", "O&M - entregados"),
+         ("epc", "EPC - to commission and hand over", "EPC - por poner en marcha y entregar"),
+         ("both", "On both lists - to confirm", "En ambas listas - por confirmar"),
+         ("tbc", "On no list - TBC", "En ninguna lista - por confirmar")]
+LIST_LBL = {k: (en, es) for k, en, es in LISTS}
+CHOICES = ("om", "epc", "both")
+PROPOSED = "om"            # Tomasz: if the O&M team knows the plant, it should have been handed over already
+
+
+@dataclass(frozen=True)
+class Placement:
+    lists: Tuple[str, ...]          # the lists the site shows on: ("om",), ("epc",), ("om", "epc") or ("tbc",)
+    pending: bool = False           # on both source lists and nobody has confirmed where it stays
+    choice: str = ""                # the confirmed choice (om | epc | both), '' while pending
+    decided_by: str = ""
+    decided_utc: str = ""
+    note: str = ""
+
+
+def placement(s: Optional[SiteRow], choice: Optional[dict] = None) -> Placement:
+    """Where a site stands: on the O&M list (handed over), the EPC list (still to commission and hand over), both
+    (cross match: shown on both sides until someone confirms) or neither (TBC). Pure."""
+    if s is None:
+        return Placement(("tbc",))
+    ch = (choice or {}).get("choice", "")
+    meta = dict(decided_by=(choice or {}).get("decided_by", ""), decided_utc=(choice or {}).get("decided_utc", ""),
+                note=(choice or {}).get("note", ""))
+    if ch == "om":
+        return Placement(("om",), False, ch, **meta)
+    if ch == "epc":
+        return Placement(("epc",), False, ch, **meta)
+    if ch == "both":
+        return Placement(("om", "epc"), False, ch, **meta)
+    if s.in_pm and s.in_completion:
+        return Placement(("om", "epc"), True)
+    return Placement(("om",) if s.in_pm else ("epc",))
+
+
+def list_choices(c: sqlite3.Connection, program: str) -> Dict[str, dict]:
+    return {r["code"]: dict(r) for r in c.execute("SELECT * FROM prog_list_choice WHERE program=?", (program,))}
+
+
+def confirm_list(c: sqlite3.Connection, program: str, s: Optional[SiteRow], choice: str, by: str, ip: str = "",
+                 note: str = "") -> None:
+    """Record where a site stays (om | epc | both), or clear the decision (''); audited."""
+    if s is None:
+        raise Invalid("this site is not in the program")
+    if choice and choice not in CHOICES:
+        raise Invalid("unknown list")
+    old = c.execute("SELECT choice FROM prog_list_choice WHERE program=? AND code=?", (program, s.code)).fetchone()
+    if not choice:
+        c.execute("DELETE FROM prog_list_choice WHERE program=? AND code=?", (program, s.code))
+    else:
+        c.execute("INSERT INTO prog_list_choice (program, code, choice, note, decided_by, decided_utc) VALUES (?,?,?,?,?,?) "
+                  "ON CONFLICT(program, code) DO UPDATE SET choice=excluded.choice, note=excluded.note, "
+                  "decided_by=excluded.decided_by, decided_utc=excluded.decided_utc",
+                  (program, s.code, choice, (note or "").strip()[:300], by, now_utc()))
+    _audit(c, by, ip, "program_list", s.code, f"{old['choice'] if old else 'from the source lists'} -> {choice or 'from the source lists'}"
+           + (f" ({note.strip()[:200]})" if (note or "").strip() else ""))
+    c.commit()
+
+
+def list_counts(places: Dict[str, Placement]) -> Dict[str, int]:
+    n = {"om": 0, "epc": 0, "both": 0, "tbc": 0, "pending": 0}
+    for p in places.values():
+        for k in p.lists:
+            n[k] += 1
+        if p.lists == ("om", "epc"):
+            n["both"] += 1
+        n["pending"] += p.pending
+    return n

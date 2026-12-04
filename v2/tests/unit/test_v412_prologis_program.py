@@ -410,3 +410,63 @@ def test_argia_notes_stay_with_argia_and_due_items_show_for_operators(env, monke
     assert "confirm before invoicing" in op.get("/sites/TST001/").get_data(as_text=True)
     h = op.get("/program/").get_data(as_text=True)
     assert "Invoice</b> due 07 Dec" in h                                      # the upfront invoice, due at the first visit
+
+
+# ------------------------------------------------------------------ v413: the two Prologis lists, TBC, DEMO
+class TestLists:
+    def test_placement(self):
+        c = _seeded()
+        assert PG.placement(None) == PG.Placement(("tbc",))
+        assert PG.placement(_site(c, "TST002")).lists == ("om",)                   # maintenance only: handed over
+        assert PG.placement(_site(c, "NEW001")).lists == ("epc",)                  # completion only: still EPC
+        both = PG.placement(_site(c))
+        assert both.lists == ("om", "epc") and both.pending and PG.PROPOSED == "om"   # cross match: both sides, to confirm
+        assert PG.placement(_site(c), {"choice": "om", "decided_by": "manager"}) == PG.Placement(("om",), False, "om", "manager", "", "")
+        assert PG.placement(_site(c), {"choice": "both"}).lists == ("om", "epc") and not PG.placement(_site(c), {"choice": "both"}).pending
+
+    def test_confirm_and_undo_audited(self):
+        c = _seeded()
+        PG.confirm_list(c, "pmtest", _site(c), "om", "manager", note="handed over in October")
+        assert PG.list_choices(c, "pmtest")["TST001"]["choice"] == "om"
+        with pytest.raises(PG.Invalid):
+            PG.confirm_list(c, "pmtest", _site(c), "lighting", "manager")
+        PG.confirm_list(c, "pmtest", _site(c), "", "manager")
+        assert PG.list_choices(c, "pmtest") == {}
+        det = [r[0] for r in c.execute("SELECT detail FROM audit WHERE action='program_list' ORDER BY id")]
+        assert det == ["from the source lists -> om (handed over in October)", "om -> from the source lists"]
+
+    def test_counts(self):
+        c = _seeded()
+        places = {s.code: PG.placement(s) for s in PG.load_sites(c, "pmtest")}
+        places["TST009"] = PG.placement(None)
+        assert PG.list_counts(places) == {"om": 2, "epc": 2, "both": 1, "tbc": 1, "pending": 1}
+
+
+def test_lists_tabs_tbc_and_confirmation_on_the_portal(env):
+    mod, pws, tmp = env
+    d = _prog()
+    d["lists"] = {"om": {"owner": "Ficticio Uno", "source": "PM list"}, "epc": {"owner": "Ficticio Dos", "source": "Portfolio"}}
+    (tmp / "program.json").write_text(json.dumps(d), encoding="utf-8")
+    _load(mod, tmp)
+    n_reg = len(json.loads((tmp / "registry.json").read_text(encoding="utf-8"))["sites"])
+    vw = _sign_in(mod, "viewer", pws, tmp)
+    h = vw.get("/program/").get_data(as_text=True)
+    for needle in ('data-l="om"', 'data-l="epc"', 'data-l="both"', 'data-l="tbc"', "Ficticio Uno", "Ficticio Dos", "On no list - TBC",
+                   "on both lists - to confirm", "proposed: O&M"):
+        assert needle in h, needle
+    assert h.count('<tr data-l="tbc"') == n_reg - 3                           # every registry site not in the program
+    assert 'data-l="om epc both"' in h
+    s = vw.get("/sites/").get_data(as_text=True)
+    assert 'id="stab_tabs"' in s and "DEMO" in s
+    assert "On no Prologis list - TBC" in vw.get("/sites/TST003/").get_data(as_text=True)
+    site = vw.get("/sites/TST001/").get_data(as_text=True)
+    assert "DEMO · not actual data" in site and "Where does this site stay?" not in site
+    tok = _csrf(site) or _csrf(vw.get("/password").get_data(as_text=True))
+    assert vw.post("/program/TST001/list", data={"choice": "om", "csrf": tok}).status_code == 403
+    mg = _sign_in(mod, "manager", pws, tmp)
+    site = mg.get("/sites/TST001/").get_data(as_text=True)
+    assert "Where does this site stay?" in site
+    r = mg.post("/program/TST001/list", data={"choice": "om", "note": "handed over", "csrf": _csrf(site)})
+    assert r.status_code == 302 and "perr" not in r.headers["Location"]
+    h = mg.get("/program/").get_data(as_text=True)
+    assert "confirmed by manager" in h and 'data-l="om epc both"' not in h

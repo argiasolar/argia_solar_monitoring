@@ -187,6 +187,7 @@ prologis_app  POST   /password
 prologis_app  POST   /program/<code>/accept
 prologis_app  POST   /program/<code>/decide
 prologis_app  POST   /program/<code>/finding
+prologis_app  POST   /program/<code>/list
 prologis_app  POST   /program/<code>/step
 prologis_app  POST   /program/finding/<int:fid>
 prologis_app  POST   /projects/<pid>

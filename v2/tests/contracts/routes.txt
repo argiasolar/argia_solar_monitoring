@@ -136,6 +136,7 @@ prologis_app  GET    /reports/design_template.csv
 prologis_app  GET    /reports/hse
 prologis_app  GET    /security.txt
 prologis_app  GET    /security/
+prologis_app  GET    /security/compliance/<doc_id>
 prologis_app  GET    /shop/
 prologis_app  GET    /shop/<code>
 prologis_app  GET    /shop/cart

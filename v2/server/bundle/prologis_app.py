@@ -86,6 +86,7 @@ from argia.prologis import program as PG                  # noqa: E402  (v412)
 from argia.prologis import meters as MT                   # noqa: E402  (v414)
 from argia.prologis import strings as STR                 # noqa: E402  (v414)
 from argia.prologis import drive_docs as DDOCS             # noqa: E402  (v415)
+from argia.prologis import compliance as COMP              # noqa: E402  (v419)
 from argia.prologis import assets as A                    # noqa: E402
 from argia.prologis import availability as AV             # noqa: E402
 from argia.prologis import catalog as CAT                 # noqa: E402
@@ -3591,6 +3592,8 @@ def docs():
     body = (f'<div class="kick">{tt("Documentation", "Documentación")}</div><h1 class="pt">{tt("Document library", "Biblioteca de documentos")}</h1>'
             f'<form method="get" style="max-width:420px;margin:10px 0"><select name="site" onchange="this.form.submit()"><option value="">{tt("All sites", "Todos los sitios")}</option>{sopts}</select></form>'
             f'<p class="small muted">{tt("Every upload and download is recorded in the audit log. Files travel encrypted (TLS) to ARGIA&#39;s Prologis-only file store; executables are refused and every file is scanned for malware before anyone can download it.", "Cada carga y descarga queda en la bitácora. Los archivos viajan cifrados (TLS) al almacén exclusivo de Prologis en ARGIA; los ejecutables se rechazan y cada archivo se analiza contra malware antes de poder descargarse.")}</p>'
+            f'<p class="small">{tt("ARGIA&#39;s security and data protection documents (DPA compliance file) are on the", "Los documentos de seguridad y protección de datos de ARGIA (expediente DPA) están en la página de")} '
+            f'<a href="/security/#compliance">{tt("Security page", "Seguridad")}</a>.</p>'
             f'<div class="grid g2e">{folders}</div>{up}')
     return page(tt("Documents", "Documentos"), body, "docs")
 
@@ -3792,8 +3795,46 @@ def security_page():
     body = (f'<div class="kick">{tt("Trust", "Confianza")}</div><h1 class="pt">{tt("How we protect Prologis data", "Cómo protegemos los datos de Prologis")}</h1>'
             + (f'<p class="small">{pl}</p>' if pl else "") + f'<div class="grid g2e">{cards}</div>'
             + (f'<p style="margin-top:16px"><a class="btn" href="/export.zip">{tt("Export all data", "Exportar todos los datos")}</a> <a class="btn ghost" href="/audit/">{tt("Audit log", "Bitácora")}</a></p>' if S.can(g.user["role"], "export") else "")
-            + admin)
+            + compliance_section(tt) + admin)
     return page(tt("Security", "Seguridad"), body)
+
+
+COMPLIANCE_DIR = os.environ.get("ARGIA_PL_COMPLIANCE", os.path.join(DATA_DIR, "compliance"))
+
+
+def compliance_section(tt) -> str:
+    """v419: ARGIA's compliance file for Prologis (DPA, Exhibit E). Signed-in users only; internal documents are listed so
+    it is visible they exist, without a file. The files live in the platform's data folder (the encrypted volume)."""
+    data = COMP.load(COMPLIANCE_DIR)
+    head = (f'<h2 style="margin-top:26px" id="compliance">{tt("ARGIA compliance documents", "Documentos de cumplimiento de ARGIA")}</h2>'
+            f'<p class="small muted">{tt("How ARGIA meets the Prologis Data Processing Addendum (DPA) and its Exhibit E security measures. Every download is recorded in the audit log.", "Cómo cumple ARGIA el Anexo de Tratamiento de Datos (DPA) de Prologis y las medidas de seguridad de su Anexo E. Cada descarga queda en la bitácora.")}</p>')
+    if not data or not data["docs"]:
+        return ""          # no file on this instance (the same app runs the Irritec and MRP platforms): no section at all
+    rows = ""
+    for e in data["docs"]:
+        lab_en, lab_es = COMP.LABELS[e["status"]]
+        pill = {"signed": "s-ok", "draft": "s-warn", "internal": "s-off", "preparation": "s-info"}[e["status"]]
+        title = UI.e(tt(e["title_en"], e["title_es"]))
+        link = (f'<a href="/security/compliance/{UI.e(e["id"])}">{title}</a> <span class="small muted">PDF, {max(1, round(e["size"] / 1024)):,} KB</span>'
+                if e["status"] in COMP.DOWNLOADABLE else f'<b>{title}</b>')
+        rows += (f'<tr><td>{link}<div class="small muted">{UI.e(e["ref"])}</div></td><td class="small">{UI.e(e["version"])}<br>{UI.e(e["date"])}</td>'
+                 f'<td><span class="pill {pill}">{UI.e(tt(lab_en, lab_es))}</span></td></tr>')
+    return (head + f'<div class="card"><table class="t"><tr><th>{tt("Document", "Documento")}</th><th>{tt("Version", "Versión")}</th>'
+            f'<th>{tt("Status", "Estado")}</th></tr>{rows}</table><p class="small muted" style="margin:10px 0 0">'
+            f'{tt("Updated", "Actualizado")} {UI.e(data["updated"])}. {tt("Questions and documents marked internal: the ARGIA Security Owner,", "Preguntas y documentos internos: el Responsable de Seguridad de ARGIA,")} '
+            f'<a href="mailto:{UI.e(SECURITY_CONTACT)}">{UI.e(SECURITY_CONTACT)}</a>.</p></div>')
+
+
+@app.get("/security/compliance/<doc_id>")
+def compliance_download(doc_id):
+    e = COMP.entry(COMP.load(COMPLIANCE_DIR), doc_id)
+    path = COMP.servable(COMPLIANCE_DIR, e)
+    if not path:
+        abort(404)
+    S.audit(db(), g.user["username"], ip(), "compliance_download", e["file"], e["version"])
+    r = send_file(path, mimetype="application/pdf", download_name=e["file"], as_attachment=request.args.get("dl") == "1", max_age=0)
+    r.headers["Cache-Control"] = "private, no-store"
+    return r
 
 
 @app.post("/security/privacy")
@@ -6699,6 +6740,15 @@ def main(argv: List[str]) -> int:
         r = AL.run(c, reg(), now, cfg=cfg)
         print(f"alarm run {now:%Y-%m-%d %H:%M} MX: " + ", ".join(f"{k}={v}" for k, v in r.items())
               + f" (mail mode {AL.setting(c, 'mail_mode')}{'' if cfg or AL.setting(c, 'mail_mode') != 'live' else ', NO SMTP CONFIG'})")
+        return 0
+    if len(argv) >= 3 and argv[1] == "--install-compliance":
+        # v419: publish the compliance file (folder with compliance.json and the PDFs) on the Security page
+        if not os.path.exists(os.environ.get("ARGIA_PL_DB", S.DEFAULT_DB)):
+            print("not installed: the Prologis store is not available (encrypted volume locked?)")
+            return 1
+        r = COMP.install(argv[2], COMPLIANCE_DIR)
+        print(f"compliance file installed in {COMPLIANCE_DIR}: {r['listed']} listed, {r['files']} files"
+              + (f", removed {', '.join(r['removed'])}" if r["removed"] else ""))
         return 0
     if len(argv) >= 2 and argv[1] == "--scan-uploads":
         if not os.path.exists(os.environ.get("ARGIA_PL_DB", S.DEFAULT_DB)):

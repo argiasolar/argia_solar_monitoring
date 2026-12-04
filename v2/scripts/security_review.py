@@ -155,8 +155,30 @@ def parse_bans(lines: Iterable[str], since: dt.datetime) -> Dict[str, int]:
 
 
 # ------------------------------------------------------------------ report
+PLAIN_NAMES = ("prologis.db", "prologis.db-wal", "prologis.db-journal")
+PLAIN_ROOTS = ("/root", "/tmp", "/var/tmp", "/opt/argia", "/home")
+PLAIN_SKIP = ("/opt/argia/prologis", "/root/argia_v2", "/proc")
+
+
+def plain_copies(roots=PLAIN_ROOTS, skip=PLAIN_SKIP, names=PLAIN_NAMES) -> List[str]:
+    """v419: copies of the Prologis database outside the encrypted volume (a deploy's rollback copy made before the
+    volume existed was found in /root/argia_attic on 4 Dec). Names only; the files are not opened."""
+    out = []
+    skip = tuple(os.path.realpath(x) for x in skip)
+    for r in roots:
+        for d, dirs, files in os.walk(r):
+            rd = os.path.realpath(d)
+            if rd.startswith(skip) and any(rd == x or rd.startswith(x + os.sep) for x in skip):
+                dirs[:] = []
+                continue
+            dirs[:] = [x for x in dirs if x not in (".venv", "node_modules", ".git", "__pycache__")]
+            out += [os.path.join(d, f) for f in files if f in names]
+    return sorted(set(out))
+
+
 def build_report(week: str, period: str, platforms: Dict[str, Optional[Dict]], auth: Dict, bans: Dict[str, int],
-                 scan: Optional[Dict], vault: str, known_keys: Optional[set] = None) -> Tuple[str, List[str]]:
+                 scan: Optional[Dict], vault: str, known_keys: Optional[set] = None,
+                 plain: Optional[List[str]] = None) -> Tuple[str, List[str]]:
     """Plain-text report and the list of points that need a look (empty = nothing unusual)."""
     attention: List[str] = []
     L = [f"ARGIA weekly security review {week} ({period})", ""]
@@ -212,6 +234,10 @@ def build_report(week: str, period: str, platforms: Dict[str, Optional[Dict]], a
     L.append(f"Prologis encrypted volume: {vault}")
     if "mounted: yes" not in vault:
         attention.append("Prologis encrypted volume not mounted")
+    if plain:
+        L.append(f"Unencrypted copies of the Prologis database outside the volume: {len(plain)}")
+        L += [f"  {x}" for x in plain[:10]]
+        attention.append(f"{len(plain)} unencrypted copy(ies) of the Prologis database outside the encrypted volume - move them into it")
     L += ["", "Needs a look: " + ("; ".join(attention) if attention else "nothing unusual"),
           "", "Record: reply \"reviewed\" to this e-mail (or note what was done); this report is kept in "
           f"{OUT_DIR} as the weekly review record (policy pack v1.0, section 7 R5)."]
@@ -277,8 +303,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if os.path.exists(vault_sh):
         import subprocess
         vault = subprocess.run(["bash", vault_sh, "status"], capture_output=True, text=True).stdout.replace("\n", ", ").strip(", ")
+        plain = plain_copies()
     else:
-        vault = "not on this server"
+        vault, plain = "not on this server", []
     iso = now.isocalendar()
     week = f"{iso[0]}-W{iso[1]:02d}"
     out = a.out or os.path.join(OUT_DIR, f"security_review_{week}.txt")
@@ -286,7 +313,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     kfile = a.known_keys or os.path.join(os.path.dirname(out) or ".", "known_ssh_keys.txt")
     known = load_keys(kfile)
     text, attention = build_report(week, f"{since_local:%d %b} - {now:%d %b %Y}".replace(" - ", " to "), platforms, auth, bans,
-                                   scan, vault, known)
+                                   scan, vault, known, plain)
     save_keys(kfile, (known or set()) | {g["key"] for g in auth["ssh_ok"] if g["key"]})
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(text)

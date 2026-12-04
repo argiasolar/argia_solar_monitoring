@@ -21,6 +21,9 @@ log of every login, change, upload and download, and a data export.
     /availability/    MSA availability, incident and exclusion registers, annual
                       analysis with liquidated damages and bonus (v323)
     /projects/        constructions and onboarding pipeline
+    /program/         the maintenance and completion program 2026-27 (v412): every site's steps, due dates, reports,
+                      findings, quotations and approvals; one site file per site under /sites/<code>/; CSV and .ics;
+                      shown only where the server-only program file was loaded (--seed-program)
     /docs/            documentation library per site and folder
     /security/        how the platform protects Prologis data
     /admin/users/     user management (admin)   /audit/  audit log
@@ -45,6 +48,7 @@ logo) lives only under /opt/argia/prologis on the server.
     python3 prologis_app.py --seed-sample-handover   sample handover checklists (never overwrites real rows)
     python3 prologis_app.py --clear-sample-handover  remove them
     python3 prologis_app.py --seed-catalog FILE  add missing services from a JSON list (never overwrites)
+    python3 prologis_app.py --seed-program FILE [--apply]  load the program file (dry run without --apply)
     python3 prologis_app.py --seed-parts FILE    add missing spare parts and minimums (never overwrites)
     python3 prologis_app.py --alarm-run [ISO]    one alarm engine pass (the 5-minute timer; ISO = MX time, tests)
     python3 prologis_app.py --scan-uploads       malware-scan the pending uploads (the 5-minute timer, v324)
@@ -77,6 +81,7 @@ import argia_logo                                         # noqa: E402
 import prologis_ui as UI                                  # noqa: E402
 from plain_text import plain                              # noqa: E402
 from argia.prologis import alarms as AL                   # noqa: E402
+from argia.prologis import program as PG                  # noqa: E402  (v412)
 from argia.prologis import assets as A                    # noqa: E402
 from argia.prologis import availability as AV             # noqa: E402
 from argia.prologis import catalog as CAT                 # noqa: E402
@@ -322,6 +327,8 @@ def page(title: str, body: str, on: str = "", sample: bool = False, wide: bool =
            ("/maintenance/", tt("Maintenance", "Mantenimiento"), "maint"), ("/shop/", tt("Services", "Servicios"), "shop"), ("/assets/", tt("Assets", "Activos"), "assets"),
            ("/alarms/", tt("Alarms", "Alarmas"), "alarms"), ("/reports/", tt("Reports", "Reportes"), "reports"),
            ("/projects/", tt("Projects", "Proyectos"), "projects"), ("/docs/", tt("Documents", "Documentos"), "docs")]
+    if prog_on():                                       # v412: only where the server has the program loaded
+        nav.insert(3, ("/program/", tt("Program", "Programa"), "program"))
     if lighting_ds() is not None:                       # v345: only where the server has the LED programme data
         nav.insert(nav.index(next(x for x in nav if x[2] == "projects")), ("/lighting/", tt("Lighting", "Iluminación"), "lighting"))
     if dd_pf() is not None:                             # v363: only where the server has a due diligence file
@@ -921,6 +928,7 @@ def sites():
     rows = ""
     op = rg.operating
     yday = now.date() - dt.timedelta(days=1)
+    pcache = {v.site.code: v for v in prog_views()} if prog_on() else {}      # v412
     for s in sorted(rg.sites, key=lambda x: (not x.operating, x.market or "MEXICO", x.park, x.code)):
         x = lv[s.code]
         if s.operating:
@@ -935,7 +943,7 @@ def sites():
             extra = f'<td class="n" colspan="4"><span class="muted small">PTO {UI.e(s.pto)}</span></td>'
         sub = " · ".join(x for x in (s.code, UI.e(s.city), UI.e(s.customer)) if x)
         need_ = "".join(f' <span class="pill s-lime" title="{UI.e(tt(*SCOPE_LBL[k]))}">{UI.e(tt(*SCOPE_LBL[k]))[:1]}</span>' for k in R.SCOPES if k in s.scope)
-        rows += (f'<tr><td><a href="/sites/{s.code}/"><b>{UI.e(s.name)}</b></a>{need_}<div class="small muted">{sub}</div></td>'
+        rows += (f'<tr><td><a href="/sites/{s.code}/"><b>{UI.e(s.name)}</b></a>{need_}{_site_prog_pill(s.code, tt, pcache)}<div class="small muted">{sub}</div></td>'
                  f'<td>{UI.status_pill(x.status, tt)}</td><td class="n">{UI.num(s.kwp, 0)}</td><td class="n">{UI.num(x.kw_now)}</td>'
                  f'<td class="n">{UI.num(x.kwh_today)}</td>{extra}</tr>')
     body = f"""<div class="kick">{tt("Sites", "Sitios")}</div><h1 class="pt">{tt("Every rooftop, live", "Cada techo, en vivo")}</h1>{_sites_tabs("list", tt)}
@@ -956,7 +964,8 @@ def site_page(code):
     c = db()
     tks = c.execute("SELECT * FROM tickets WHERE site_code=? OR id IN (SELECT ticket_id FROM order_lines WHERE site_code=?) "
                     "ORDER BY id DESC LIMIT 8", (s.code, s.code)).fetchall()
-    docs = c.execute("SELECT * FROM documents WHERE site_code=? AND deleted=0 ORDER BY id DESC LIMIT 8", (s.code,)).fetchall()
+    docs = c.execute("SELECT * FROM documents WHERE site_code=? AND deleted=0 ORDER BY id DESC LIMIT 12", (s.code,)).fetchall()
+    in_prog = prog_on() and PG.site_row(c, PROGRAM_ID, s.code) is not None       # v412: the site's file starts with its program
     if s.operating:
         r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(op))
         h = M.history(s, now.date() - dt.timedelta(days=1), 30, i, len(op))
@@ -987,11 +996,12 @@ def site_page(code):
                + (f'<span class="pill s-warn">{exp_n} {tt("warranties expiring or expired", "garantías por vencer o vencidas")}</span>' if exp_n else "") + "</div>"
                if eqs else f'<p class="small muted">{tt("Not registered yet - filled at onboarding.", "Aún sin registrar - se llena en el onboarding.")}</p>')
     body = f"""<div class="kick">{UI.e(s.park)} · {UI.e(s.city)}</div><h1 class="pt">{UI.e(s.name)}</h1>
-<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 4px"><span class="chip">{s.code}</span><span class="chip">{UI.num(s.kwp, 1)} kWp</span><span class="chip">PTO {UI.e(s.pto)}</span>
-<span class="chip">{UI.e(s.monitoring)}</span><span class="chip">{UI.e(s.address)}</span>{_loc_chip(s, tt)}</div>{_service_card(s, tt)}{live_cards}
-<div class="grid g2e"><div class="card"><h2>{tt("Tickets", "Tickets")}<span class="r"><a class="btn sm ghost" href="/shop/">{tt("Order a service", "Pedir servicio")}</a> <a class="btn sm" href="/tickets/new?site={s.code}">{tt("New", "Nuevo")}</a></span></h2><table class="t">{trs}</table></div>
-<div class="card"><h2>{tt("Documents", "Documentos")}<span class="r"><a href="/docs/?site={s.code}">{tt("Folder", "Carpeta")} ›</a></span></h2><table class="t">{drs}</table></div></div>
-<div class="card" style="margin-top:16px"><h2>{tt("Equipment", "Equipos")}<span class="r"><a href="/assets/?site={s.code}">{tt("Register", "Registro")} ›</a></span></h2>{eq_html}</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 4px"><span class="chip">{s.code}</span><span class="chip">{UI.num(s.kwp, 1) + " kWp" if s.kwp else tt("kWp to confirm", "kWp por confirmar")}</span><span class="chip">PTO {UI.e(s.pto)}</span>
+<span class="chip">{UI.e(s.monitoring)}</span><span class="chip">{UI.e(s.address)}</span>{_loc_chip(s, tt)}</div>{PROGRAM_CSS if in_prog else ""}{_site_file_nav(s, tt, in_prog)}
+{_program_card(s, tt) if in_prog else ""}{_service_card(s, tt)}<div id="monitoring"></div>{live_cards}
+<div class="grid g2e"><div class="card" id="tickets"><h2>{tt("Tickets", "Tickets")}<span class="r"><a class="btn sm ghost" href="/shop/">{tt("Order a service", "Pedir servicio")}</a> <a class="btn sm" href="/tickets/new?site={s.code}">{tt("New", "Nuevo")}</a></span></h2><table class="t">{trs}</table></div>
+<div class="card" id="documents"><h2>{tt("Documents", "Documentos")}<span class="r"><a href="/docs/?site={s.code}">{tt("Folder", "Carpeta")} ›</a></span></h2><table class="t">{drs}</table></div></div>
+<div class="card" style="margin-top:16px" id="equipment"><h2>{tt("Equipment", "Equipos")}<span class="r"><a href="/assets/?site={s.code}">{tt("Register", "Registro")} ›</a></span></h2>{eq_html}</div>
 {_ho_card(c, s, tt)}
 {_location_card(s, tt)}"""
     return page(s.name, body, "sites", sample=s.operating)
@@ -5816,6 +5826,514 @@ def dd_prop(code):
     return page(p.name, body, "dd")
 
 
+# ------------------------------------------------------------- v412: the maintenance and completion program 2026-27
+PROGRAM_ID = os.environ.get("ARGIA_PL_PROGRAM_ID", "pm2627")
+STATE_PILL = {"done": "s-ok", "late": "s-bad", "planned": "s-info", "open": "s-off", "waiting": "s-warn", "declined": "s-bad"}
+STATE_LBL = {"done": ("Done", "Hecho"), "late": ("Late", "Atrasado"), "planned": ("Planned", "Planeado"),
+             "open": ("Pending", "Pendiente"), "waiting": ("Waiting for Prologis", "Espera de Prologis"), "declined": ("Declined", "Rechazada")}
+PHASE_PILL = {"complete": "s-ok", "approval": "s-warn", "declined": "s-bad", "not_scheduled": "s-off", "scheduled": "s-info",
+              "in_field": "s-lime", "reporting": "s-info", "quote": "s-info", "work": "s-lime", "closeout": "s-info", "billing": "s-info"}
+SEV_PILL = {"high": "s-bad", "medium": "s-warn", "low": "s-ok"}
+DOT_CODE = {"ticket": "FM", "invoice": "$", "cleaning": "L", "thermography": "T", "survey": "S", "pm": "PM", "rep_cleaning": "RL",
+            "rep_thermography": "RT", "rep_pm": "RP", "quote": "Q", "approval": "A", "work": "W", "closeout": "C"}
+PROGRAM_CSS = """<style>
+.pdots{display:flex;gap:3px;flex-wrap:nowrap}.pdot{min-width:22px;height:20px;border-radius:6px;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;padding:0 3px;background:#eef2f1;color:#9aa8a6;border:1px solid #e2e7e6}
+.pdot.done{background:var(--teal);color:#fff;border-color:var(--teal)}.pdot.late{background:var(--red);color:#fff;border-color:var(--red)}
+.pdot.planned{background:#e6f4fb;color:#1f7fa6;border-color:#bfe3f3}.pdot.waiting{background:#fff4e0;color:#a8690c;border-color:#f3d6a2}.pdot.declined{background:#fbe9e7;color:var(--red)}
+.pdot.sep{background:none;border:none;min-width:4px}
+.pbar{height:8px;border-radius:4px;background:#e4ebea;overflow:hidden}.pbar i{display:block;height:100%;background:var(--teal)}
+.sfnav{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 0;position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0}
+.sfnav a{padding:5px 11px;border-radius:999px;background:#fff;border:1px solid var(--line);font-size:12.5px;font-weight:700;color:var(--ink2)}
+.ptl td{vertical-align:top}.ptl details summary{cursor:pointer;font-size:12px;color:var(--act2);font-weight:700}
+.ptl form .row{display:flex;gap:6px;flex-wrap:wrap;align-items:end;margin-top:6px}.ptl form input,.ptl form select{max-width:170px}
+.act{border-left:3px solid var(--amber);padding:8px 12px;margin:6px 0;background:#fffaf0;border-radius:8px}
+@media print{.top,.sfnav,.foot,form,details,.btn,.noprint{display:none!important}.card{break-inside:avoid;box-shadow:none}main{padding:0}}
+</style>"""
+
+
+def prog_on() -> bool:
+    try:
+        return PG.active(db(), PROGRAM_ID)
+    except Exception:                                # noqa: BLE001 - a page must render even if the store is busy
+        return False
+
+
+def prog_title(tt) -> str:
+    f = PG.load_file()
+    if f:
+        return tt(f.get("title", "Program"), f.get("title_es", f.get("title", "Programa")))
+    return tt("Maintenance and completion program", "Programa de mantenimiento y terminación")
+
+
+def prog_end() -> Optional[dt.date]:
+    f = PG.load_file() or {}
+    try:
+        return dt.date.fromisoformat(f.get("end", ""))
+    except ValueError:
+        return None
+
+
+def prog_views(code: Optional[str] = None) -> List[PG.SiteView]:
+    c = db()
+    sites = PG.load_sites(c, PROGRAM_ID)
+    if code:
+        sites = [s for s in sites if s.code == code]
+    return PG.build(sites, PG.step_rows(c, PROGRAM_ID, code), PG.findings(c, PROGRAM_ID, code), today_mx(), prog_end())
+
+
+def _step_lbl(k: str, tt) -> str:
+    en, es, _ph, _kind = PG.STEP[k]
+    return tt(en, es)
+
+
+def _phase_pill(ph: str, tt) -> str:
+    return f'<span class="pill {PHASE_PILL.get(ph, "s-off")}">{UI.e(tt(*PG.PHASE_LBL[ph]))}</span>'
+
+
+def _state_pill(v: PG.StepView, tt) -> str:
+    lbl = tt(*STATE_LBL[v.state])
+    if v.state == "late" and v.late_days:
+        lbl += f" · {v.late_days} {tt('wd', 'dh')}"
+    elif v.state == "done" and v.late_days:
+        lbl += f" · {v.late_days} {tt('wd late', 'dh tarde')}"
+    elif v.state == "waiting" and v.late_days:
+        lbl += f" · {v.late_days} {tt('wd', 'dh')}"
+    return f'<span class="pill {STATE_PILL[v.state]}">{UI.e(lbl)}</span>'
+
+
+def _dots(sv: PG.SiteView, tt) -> str:
+    out, last_ph = [], None
+    for v in sv.views:
+        ph = PG.STEP[v.key][2]
+        if last_ph and ph != last_ph:
+            out.append('<span class="pdot sep"></span>')
+        last_ph = ph
+        title = f"{_step_lbl(v.key, tt)}: {tt(*STATE_LBL[v.state])}" + (f" · {v.done}" if v.done else (f" · {tt('due', 'vence')} {v.due}" if v.due else ""))
+        out.append(f'<span class="pdot {v.state}" title="{UI.e(title)}">{DOT_CODE[v.key]}</span>')
+    return '<span class="pdots">' + "".join(out) + "</span>"
+
+
+def _next_txt(sv: PG.SiteView, tt) -> str:
+    v = sv.next
+    if not v:
+        return f'<span class="muted small">{tt("nothing left", "nada pendiente")}</span>'
+    when = v.planned_from if v.state == "planned" and v.planned_from else (v.due.isoformat() if v.due else "")
+    who = tt("Prologis", "Prologis") if v.state == "waiting" else "ARGIA"
+    return f'<b>{UI.e(_step_lbl(v.key, tt))}</b><div class="small muted">{UI.e(when)} · {who}</div>'
+
+
+def _fnd_txt(d: Dict[str, int]) -> str:
+    parts = [f'<span class="pill {SEV_PILL[k]}">{d[k]}</span>' for k in ("high", "medium", "low") if d.get(k)]
+    return " ".join(parts) or '<span class="muted small">-</span>'
+
+
+@app.get("/program/")
+def program_page():
+    tt = t()
+    if not prog_on():
+        abort(404)
+    rg = reg()
+    names = {s.code: s.name for s in rg.sites}
+    views = prog_views()
+    k = PG.kpis(views)
+    money = S.can(g.user["role"], "program_money")
+    work = S.can(g.user["role"], "program_work")
+    decide_ = S.can(g.user["role"], "program_decide")
+    today = today_mx()
+    svc = k["service"]
+
+    def tile(label, value, sub, sid=""):
+        return f'<div class="kpi"{f" id={sid}" if sid else ""}><div class="l">{label}</div><div class="v">{value}</div><div class="d">{sub}</div></div>'
+    visits_planned = sum(d["planned"] for d in svc.values())
+    visits_done = sum(d["done"] for d in svc.values())
+    tiles = [tile(tt("Sites", "Sitios"), k["sites"], f'{k["pm_sites"]} {tt("maintenance", "mantenimiento")} · {k["completion_sites"]} {tt("completion", "terminación")}'),
+             tile(tt("Site visits", "Visitas"), f'{visits_done}<small>/ {visits_planned}</small>',
+                  " · ".join(f'{PG.SERVICE_CODE[s_]} {svc[s_]["done"]}/{svc[s_]["planned"]}' for s_ in PG.SERVICES if s_ in svc)),
+             tile(tt("Reports delivered", "Reportes entregados"), f'{k["reports_done"]}<small>/ {k["reports_done"] + k["reports_due"]}</small>',
+                  (f'{k["on_time_pct"]:.0f}% {tt("on time (10 working days)", "a tiempo (10 días hábiles)")}' if k["on_time_pct"] is not None else tt("due 10 working days after each visit", "10 días hábiles tras cada visita"))),
+             tile(tt("Late items", "Pendientes atrasados"), k["late"], tt("past their due date", "pasaron su fecha")),
+             tile(tt("Waiting for Prologis", "Esperan a Prologis"), k["quotes_waiting"], tt("quotations to approve", "cotizaciones por aprobar")
+                  + (f' · {_mxn(k["quotes_waiting_mxn"])}' if money and k["quotes_waiting_mxn"] else "")),
+             tile(tt("Open findings", "Hallazgos abiertos"), sum(k["findings_open"].values()),
+                  f'{k["findings_open"]["high"]} {tt("high", "altos")} · {k["findings_open"]["medium"]} {tt("medium", "medios")} · {k["findings_open"]["low"]} {tt("low", "bajos")}')]
+    if money:
+        tiles.append(tile(tt("Contract value", "Valor del contrato"), f'{UI.num(k["contract_mxn"] / 1e6, 2)}<small>M MXN</small>',
+                          f'{tt("invoiced", "facturado")} {UI.num(k["invoiced_mxn"] / 1e6, 2)} M · {tt("+ IVA", "+ IVA")}'))
+    # actions: what each reader has to do
+    acts = []
+    for sv in views:
+        nm = UI.e(names.get(sv.site.code, sv.site.code))
+        for v in sv.views:
+            if decide_ and v.key == "approval" and v.state == "waiting":
+                acts.append((0, f'<div class="act"><b>{tt("Approve or decline the quotation", "Aprobar o rechazar la cotización")}</b> · <a href="/sites/{sv.site.code}/#program">{nm}</a> <span class="small muted">({v.late_days} {tt("working days waiting", "días hábiles en espera")})</span></div>'))
+            if decide_ and PG.STEP[v.key][3] == "report" and v.state == "done" and not v.accepted_by:
+                acts.append((1, f'<div class="act"><b>{tt("Accept the", "Aceptar el")} {UI.e(_step_lbl(v.key, tt).lower())}</b> · <a href="/sites/{sv.site.code}/#program">{nm}</a></div>'))
+            if work and v.state not in ("done", "late", "waiting") and PG.STEP[v.key][3] != "visit" and v.due and v.due <= PG.add_workdays(today, 5) \
+                    and not (v.key in ("work", "closeout") and v.state == "open"):
+                acts.append((3, f'<div class="act" style="border-color:var(--sky);background:#f1f9fd"><b>{UI.e(_step_lbl(v.key, tt))}</b> {tt("due", "vence")} {v.due:%d %b} · <a href="/sites/{sv.site.code}/#program">{nm}</a></div>'))
+            if work and v.state == "late":
+                acts.append((2, f'<div class="act" style="border-color:var(--red);background:#fdf1f0"><b>{UI.e(_step_lbl(v.key, tt))}</b> {tt("late by", "atrasado")} {v.late_days} {tt("working days", "días hábiles")} · <a href="/sites/{sv.site.code}/#program">{nm}</a></div>'))
+    acts.sort(key=lambda x: x[0])
+    act_html = ("".join(a for _, a in acts[:14]) + (f'<p class="small muted">+ {len(acts) - 14} {tt("more", "más")} - {tt("see the table below", "ver la tabla abajo")}</p>' if len(acts) > 14 else "")) \
+        or f'<p class="small muted">{tt("Nothing waits for you right now.", "Nada espera por usted ahora.")}</p>'
+    # agenda: the next 10 working days in the field
+    horizon = PG.add_workdays(today, 10)
+    agenda = []
+    for sv in views:
+        for v in sv.views:
+            if PG.STEP[v.key][3] == "visit" and v.state != "done" and v.planned_from:
+                a = dt.date.fromisoformat(v.planned_from)
+                b = dt.date.fromisoformat(v.planned_to or v.planned_from)
+                if b >= today and a <= horizon:
+                    agenda.append((a, sv.site, v))
+    agenda.sort(key=lambda x: (x[0], x[1].team, x[1].code))
+    ag = "".join(f'<tr><td class="n">{a:%d %b}</td><td>{UI.e(s.team)}</td><td><a href="/sites/{s.code}/">{UI.e(names.get(s.code, s.code))}</a><div class="small muted">{s.code}</div></td>'
+                 f'<td>{UI.e(tt(*PG.SERVICE_LBL[v.key]))}{(" · " + v.planned_from[5:] + " - " + v.planned_to[5:]) if v.planned_to and v.planned_to != v.planned_from else ""}</td></tr>'
+                 for a, s, v in agenda[:40]) or f'<tr><td class="muted">{tt("No visits in the next 10 working days.", "Sin visitas en los próximos 10 días hábiles.")}</td></tr>'
+    # markets
+    mk = ""
+    for m, d in sorted(k["by_market"].items()):
+        pct = d["done"] / d["steps"] if d["steps"] else 0
+        mk += (f'<tr><td><b>{UI.e(m)}</b></td><td class="n">{d["sites"]}</td><td style="min-width:140px"><div class="pbar"><i style="width:{pct * 100:.0f}%"></i></div></td>'
+               f'<td class="n">{pct * 100:.0f}%</td><td class="n">{d["complete"]}</td><td class="n">{d["late"] or "-"}</td></tr>')
+    # the table
+    trs = ""
+    for sv in sorted(views, key=lambda x: (x.site.market, min((v.planned_from for v in x.views if v.planned_from), default="9"), x.site.code)):
+        s = sv.site
+        rs = rg.site(s.code)
+        progs = " ".join(f'<span class="chip" style="font-size:11px;padding:1px 7px">{lbl}</span>' for lbl, on in
+                         ((tt("Maintenance", "Mantenimiento"), s.in_pm), (tt("Completion", "Terminación"), s.in_completion)) if on)
+        trs += (f'<tr data-m="{UI.e(s.market)}" data-p="{sv.phase}" data-q="{UI.e((s.code + " " + names.get(s.code, "") + " " + (rs.customer if rs else "")).lower())}">'
+                f'<td><a href="/sites/{s.code}/"><b>{UI.e(names.get(s.code, s.code))}</b></a><div class="small muted">{s.code}{(" · " + UI.e(rs.customer)) if rs and rs.customer else ""}</div></td>'
+                f'<td>{UI.e(s.market)}<div class="small muted">{UI.e(s.team)} · {UI.e(s.priority or "-")}</div></td><td>{progs}</td><td>{_dots(sv, tt)}</td>'
+                f'<td>{_phase_pill(sv.phase, tt)}<div class="pbar" style="margin-top:5px"><i style="width:{sv.progress * 100:.0f}%"></i></div></td>'
+                f'<td>{_next_txt(sv, tt)}</td><td class="n">{sv.late or "-"}</td><td>{_fnd_txt(sv.open_findings)}</td></tr>')
+    mopts = "".join(f'<option value="{UI.e(m)}">{UI.e(m)}</option>' for m in sorted(k["by_market"]))
+    popts = "".join(f'<option value="{p}">{UI.e(tt(en, es))} ({k["by_phase"].get(p, 0)})</option>' for p, en, es in PG.PHASES if k["by_phase"].get(p))
+    legend = " ".join(f'<span class="pdot {st}" style="display:inline-flex">{lbl}</span> {UI.e(tt(*STATE_LBL[st]))}' for st, lbl in
+                      (("done", "✓"), ("planned", "·"), ("late", "!"), ("waiting", "?"), ("open", "-")))
+    keys = " · ".join(f"<b>{DOT_CODE[k_]}</b> {UI.e(_step_lbl(k_, tt))}" for k_, *_ in PG.STEPS)
+    body = f"""{PROGRAM_CSS}<div class="kick">{tt("Program", "Programa")} · {tt("cleaning, thermography, preventive maintenance and project completion", "limpieza, termografía, mantenimiento preventivo y terminación de proyectos")}</div>
+<h1 class="pt">{UI.e(prog_title(tt))}</h1>
+<p class="small muted">{tt("One line per site. Each step has its due date: reports 10 working days after the visit, quotations 72 hours after the survey. Click a site for its full file: plan, reports, findings, quotations, documents, monitoring.", "Una línea por sitio. Cada paso tiene su fecha: reportes 10 días hábiles después de la visita, cotizaciones 72 horas después del levantamiento. Haga clic en un sitio para su expediente completo: plan, reportes, hallazgos, cotizaciones, documentos, monitoreo.")}</p>
+<div class="hero tiles" style="padding:16px 20px"><div class="kpis" style="margin-top:0">{"".join(tiles)}</div></div>
+<div class="grid g2e" style="margin-top:16px"><div class="card"><h2>{tt("Needs action", "Requiere acción")}</h2>{act_html}</div>
+<div class="card"><h2>{tt("In the field - next 10 working days", "En campo - próximos 10 días hábiles")}<span class="r"><a href="/program/visits.ics">{tt("Add to calendar", "Agregar al calendario")} (.ics)</a></span></h2><div style="max-height:330px;overflow:auto"><table class="t">{ag}</table></div></div></div>
+<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Progress by market", "Avance por mercado")}</h2><table class="t"><tr><th>{tt("Market", "Mercado")}</th><th class="n">{tt("Sites", "Sitios")}</th><th>{tt("Steps done", "Pasos hechos")}</th><th class="n">%</th><th class="n">{tt("Complete", "Completos")}</th><th class="n">{tt("Late", "Atrasados")}</th></tr>{mk}</table></div>
+<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("All sites", "Todos los sitios")}<span class="r"><a class="btn sm ghost" href="/program/export.csv">CSV</a></span></h2>
+<div class="row noprint" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><input id="pq" placeholder="{tt("Search site, code, tenant", "Buscar sitio, código, inquilino")}" style="width:240px">
+<select id="pm" style="width:auto"><option value="">{tt("All markets", "Todos los mercados")}</option>{mopts}</select><select id="pp" style="width:auto"><option value="">{tt("All stages", "Todas las etapas")}</option>{popts}</select><span id="pn" class="small muted" style="align-self:center"></span></div>
+<table class="t" id="ptab"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Market", "Mercado")}</th><th>{tt("Programs", "Programas")}</th><th>{tt("Steps", "Pasos")}</th><th>{tt("Stage", "Etapa")}</th><th>{tt("Next", "Siguiente")}</th><th class="n">{tt("Late", "Atraso")}</th><th>{tt("Findings", "Hallazgos")}</th></tr>{trs}</table>
+<p class="small muted" style="margin-top:8px">{legend}</p><p class="small muted">{keys}</p></div>
+<script>(function(){{var q=document.getElementById('pq'),m=document.getElementById('pm'),p=document.getElementById('pp'),n=document.getElementById('pn');
+function f(){{var a=q.value.toLowerCase(),b=m.value,c=p.value,k=0;document.querySelectorAll('#ptab tr[data-m]').forEach(function(r){{
+var ok=(!a||r.dataset.q.indexOf(a)>=0)&&(!b||r.dataset.m===b)&&(!c||r.dataset.p===c);r.style.display=ok?'':'none';if(ok)k++;}});n.textContent=k+' {tt("sites", "sitios")}';}}
+q.addEventListener('input',f);m.addEventListener('change',f);p.addEventListener('change',f);f();}})();</script>"""
+    return page(tt("Program", "Programa"), body, "program")
+
+
+@app.get("/program/export.csv")
+def program_csv():
+    if not prog_on():
+        abort(404)
+    names = {s.code: s.name for s in reg().sites}
+    money = S.can(g.user["role"], "program_money")
+    S.audit(db(), g.user["username"], ip(), "program_export", PROGRAM_ID, "with money" if money else "")
+    return Response("﻿" + PG.to_csv(prog_views(), names, money), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="prologis_{PROGRAM_ID}_{today_mx():%Y%m%d}.csv"'})
+
+
+@app.get("/program/visits.ics")
+def program_ics():
+    if not prog_on():
+        abort(404)
+    names = {s.code: s.name for s in reg().sites}
+    return Response(PG.ics(prog_views(), names, utc_now().strftime("%Y%m%dT%H%M%SZ")), mimetype="text/calendar",
+                    headers={"Content-Disposition": f'attachment; filename="prologis_{PROGRAM_ID}_visits.ics"'})
+
+
+def _doc_link(doc_id, docs: dict) -> str:
+    d = docs.get(doc_id) if doc_id else None
+    return f'<a class="chip" href="/docs/{d["id"]}/download">📄 {UI.e(d["name"][:42])}</a>' if d else ""
+
+
+def _program_card(s: R.Site, tt) -> str:
+    """The site's place in the program: every step with plan, due date, evidence and who acts next."""
+    if not prog_on():
+        return ""
+    vs = prog_views(s.code)
+    if not vs:
+        return ""
+    sv = vs[0]
+    p = sv.site
+    role = g.user["role"]
+    money = S.can(role, "program_money")
+    work = S.can(role, "program_work")
+    decide_ = S.can(role, "program_decide")
+    c = db()
+    ids = [v.doc_id for v in sv.views if v.doc_id]
+    docs = {r["id"]: r for r in c.execute(f"SELECT * FROM documents WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+    msg = request.args.get("pmsg", "")
+    head = [(tt("Stage", "Etapa"), _phase_pill(sv.phase, tt)), (tt("Priority", "Prioridad"), UI.e(p.priority or "-")),
+            (tt("Team", "Equipo"), UI.e(p.team or "-")), (tt("Programs", "Programas"), " + ".join(
+                lbl for lbl, on in ((tt("Maintenance", "Mantenimiento"), p.in_pm), (tt("Completion", "Terminación"), p.in_completion)) if on))]
+    if p.pl_stage:
+        head.append((tt("Prologis project stage", "Etapa del proyecto Prologis"), UI.e(p.pl_stage)))
+    if p.energy_id:
+        head.append((tt("Energy project", "Proyecto de energía"), UI.e(p.energy_id)))
+    if money and p.fm_ticket:
+        head.append((tt("FM ticket", "Ticket FM"), f'{UI.e(p.fm_ticket)} <span class="small muted">{UI.e(p.fm_status)}</span>'))
+    facts = "".join(f'<div><div class="small muted">{a}</div><b>{b}</b></div>' for a, b in head)
+    approved = any(x.key == "approval" and x.outcome == "approved" for x in sv.views)
+    rows = ""
+    for v in sv.views:
+        kind = PG.STEP[v.key][3]
+        plan = (v.planned_from + (f" → {v.planned_to}" if v.planned_to and v.planned_to != v.planned_from else "")) if v.planned_from else "-"
+        ev = []
+        if v.ref and (money or v.key not in ("ticket", "invoice")):
+            ev.append(f'<span class="chip">{UI.e(v.ref)}</span>')
+        if v.amount and money:
+            ev.append(f'<span class="chip">{_mxn(v.amount)}</span>')
+        ev.append(_doc_link(v.doc_id, docs))
+        if v.accepted_by and kind == "report":
+            ev.append(f'<span class="pill s-ok">{tt("Accepted by", "Aceptado por")} {UI.e(v.accepted_by)} · {mx_time(v.accepted_utc)[:11]}</span>')
+        if v.key == "approval" and v.outcome:
+            ev.append(f'<span class="small">{UI.e(v.accepted_by)} · {mx_time(v.accepted_utc)}</span>' + (f'<div class="small muted">{UI.e(v.note)}</div>' if v.note else ""))
+        elif v.note:
+            ev.append(f'<div class="small muted">{UI.e(v.note)}</div>')
+        acts = ""
+        if work and v.key != "approval" and not (v.key in ("work", "closeout") and not approved):
+            need_file = kind == "report" or v.key == "quote"
+            amt = (f'<div><label class="small">{tt("Amount MXN (before IVA)", "Importe MXN (sin IVA)")}</label><input name="amount" inputmode="decimal" {"required" if v.key == "quote" else ""}></div>'
+                   if v.key in ("quote", "invoice") else "")
+            ref_lbl = {"ticket": tt("FM ticket number", "Número de ticket FM"), "invoice": tt("Invoice number", "Número de factura"),
+                       "quote": tt("Quotation number", "Número de cotización")}.get(v.key, tt("Report / reference no.", "No. de reporte / referencia"))
+            acts += (f'<details><summary>{tt("Record", "Registrar") if v.state != "done" else tt("Replace", "Reemplazar")}</summary>'
+                     f'<form method="post" action="/program/{s.code}/step" enctype="multipart/form-data">{csrf_field()}<input type="hidden" name="step" value="{v.key}"><input type="hidden" name="action" value="done">'
+                     f'<div class="row"><div><label class="small">{tt("Date", "Fecha")}</label><input type="date" name="done" value="{today_mx().isoformat()}" required></div>'
+                     f'<div><label class="small">{ref_lbl}</label><input name="ref" maxlength="80"></div>{amt}'
+                     f'<div><label class="small">{tt("File", "Archivo")}{" *" if need_file else ""}</label><input type="file" name="file" {"required" if need_file and not v.doc_id else ""}></div>'
+                     f'<div><label class="small">{tt("Note", "Nota")}</label><input name="note" maxlength="500"></div><button class="btn sm">{tt("Save", "Guardar")}</button></div></form>')
+            if kind in ("visit", "work"):
+                acts += (f'<form method="post" action="/program/{s.code}/step">{csrf_field()}<input type="hidden" name="step" value="{v.key}"><input type="hidden" name="action" value="plan">'
+                         f'<div class="row"><div><label class="small">{tt("Planned from", "Plan desde")}</label><input type="date" name="from" value="{v.planned_from}"></div>'
+                         f'<div><label class="small">{tt("to", "hasta")}</label><input type="date" name="to" value="{v.planned_to}"></div><button class="btn sm ghost">{tt("Re-plan", "Re-planear")}</button></div></form>')
+            if v.state == "done":
+                acts += (f'<form method="post" action="/program/{s.code}/step" style="margin-top:6px">{csrf_field()}<input type="hidden" name="step" value="{v.key}"><input type="hidden" name="action" value="undo">'
+                         f'<button class="btn sm ghost">{tt("Undo", "Deshacer")}</button></form>')
+            acts += "</details>"
+        if decide_ and kind == "report" and v.state == "done" and not v.accepted_by:
+            acts += (f'<form method="post" action="/program/{s.code}/accept" style="margin-top:4px">{csrf_field()}<input type="hidden" name="step" value="{v.key}">'
+                     f'<button class="btn sm">{tt("Accept report", "Aceptar reporte")}</button></form>')
+        if decide_ and v.key == "approval" and v.state == "waiting":
+            acts += (f'<form method="post" action="/program/{s.code}/decide" style="margin-top:4px">{csrf_field()}'
+                     f'<button class="btn sm" name="approve" value="1">{tt("Approve quotation", "Aprobar cotización")}</button>'
+                     f'<details style="margin-top:6px"><summary>{tt("Decline", "Rechazar")}</summary><input name="note" placeholder="{tt("Why (required)", "Motivo (obligatorio)")}" maxlength="500">'
+                     f'<button class="btn sm ghost" name="approve" value="0">{tt("Decline quotation", "Rechazar cotización")}</button></details></form>')
+        due = v.due.isoformat() if v.due else "-"
+        rows += (f'<tr><td><b>{UI.e(_step_lbl(v.key, tt))}</b><div class="small muted">{UI.e(tt(*{"billing": ("Billing", "Facturación"), "field": ("Field", "Campo"), "reports": ("Reports", "Reportes"), "completion": ("Completion", "Terminación")}[PG.STEP[v.key][2]]))}</div></td>'
+                 f'<td class="small">{UI.e(plan)}</td><td class="small">{due}</td><td class="small">{UI.e(v.done[:10]) or "-"}</td>'
+                 f'<td>{_state_pill(v, tt)}</td><td>{" ".join(x for x in ev if x)}</td><td class="noprint">{acts}</td></tr>')
+    money_html = ""
+    if money and p.in_pm:
+        lines = "".join(f'<tr><td>{UI.e(tt(*PG.SERVICE_LBL[k]))}</td><td class="n">{_mxn(p.prices[k])}</td></tr>' for k in ("cleaning", "thermography", "pm") if p.prices.get(k))
+        tot = p.price_total
+        money_html = (f'<div class="card" style="margin-top:12px"><h2>{tt("Commercial", "Comercial")}<span class="r muted small">{tt("visible to Prologis managers and ARGIA", "visible para gerentes de Prologis y ARGIA")}</span></h2>'
+                      f'<table class="t">{lines}<tr><td><b>{tt("Total", "Total")}</b></td><td class="n"><b>{_mxn(tot)}</b></td></tr>'
+                      f'<tr><td class="muted">IVA 16%</td><td class="n muted">{_mxn(tot * 0.16)}</td></tr><tr><td class="muted">{tt("Total with IVA", "Total con IVA")}</td><td class="n muted">{_mxn(tot * 1.16)}</td></tr></table>'
+                      + (f'<p class="small muted" style="margin-top:6px">{tt("FM building", "Edificio en FM")}: {UI.e(p.fm_name)}</p>' if p.fm_name else "")
+                      + (f'<p class="small" style="margin-top:6px"><b>{tt("ARGIA note", "Nota ARGIA")}:</b> {UI.e(p.note)}</p>' if p.note and work else "") + "</div>")
+    pct = sv.progress * 100
+    flash_ = (f'<p class="small" style="color:{"var(--red)" if request.args.get("perr") else "var(--teal)"}"><b>{UI.e(msg)}</b></p>' if msg else "")
+    return f"""<div class="card" style="margin-top:16px" id="program"><h2>{UI.e(prog_title(tt))}<span class="r"><a href="/program/">{tt("All sites", "Todos los sitios")} ›</a></span></h2>{flash_}
+<div style="display:flex;gap:22px;flex-wrap:wrap;margin:4px 0 10px">{facts}</div>
+<div style="display:flex;gap:10px;align-items:center"><div class="pbar" style="flex:1"><i style="width:{pct:.0f}%"></i></div><span class="small"><b>{pct:.0f}%</b> {tt("of the steps done", "de los pasos hechos")}</span></div>
+<div style="overflow-x:auto;margin-top:10px"><table class="t ptl"><tr><th>{tt("Step", "Paso")}</th><th>{tt("Planned", "Planeado")}</th><th>{tt("Due", "Vence")}</th><th>{tt("Done", "Hecho")}</th><th>{tt("Status", "Estado")}</th><th>{tt("Evidence", "Evidencia")}</th><th class="noprint"></th></tr>{rows}</table></div>
+<p class="small muted" style="margin-top:6px">{tt("Reports are due 10 working days after the last day of the visit, quotations 3 working days after the survey (Mon-Fri, without Mexican public holidays, 24 and 31 December). wd = working days.", "Los reportes vencen 10 días hábiles después del último día de la visita, las cotizaciones 3 días hábiles después del levantamiento (lun-vie, sin feriados de ley, 24 y 31 de diciembre). dh = días hábiles.")}</p></div>
+{money_html}{_findings_card(s, tt)}"""
+
+
+def _findings_card(s: R.Site, tt) -> str:
+    c = db()
+    rows = PG.findings(c, PROGRAM_ID, s.code)
+    work = S.can(g.user["role"], "program_work")
+    docs = {r["id"]: r for r in c.execute("SELECT * FROM documents WHERE site_code=? AND deleted=0", (s.code,))}
+    trs = ""
+    for f in rows:
+        stat = _lbl(PG.FINDING_STATUSES, f["status"], tt)
+        if work:
+            opts = "".join(f'<option value="{k}" {"selected" if k == f["status"] else ""}>{UI.e(tt(en, es))}</option>' for k, en, es in PG.FINDING_STATUSES)
+            stat = (f'<form method="post" action="/program/finding/{f["id"]}" class="noprint">{csrf_field()}<select name="status" onchange="this.form.submit()">{opts}</select></form>'
+                    f'<span class="printonly" hidden>{UI.e(stat)}</span>')
+        trs += (f'<tr><td><span class="pill {SEV_PILL[f["severity"]]}">{UI.e(_lbl(PG.SEVERITIES, f["severity"], tt))}</span></td>'
+                f'<td class="small">{UI.e(tt(*PG.SERVICE_LBL[f["source"]]))}<div class="muted">{UI.e(f["area"])}</div></td><td>{UI.e(f["text"])} {_doc_link(f["doc_id"], docs)}</td>'
+                f'<td class="small">{UI.e(_lbl(PG.OWNERS, f["owner"], tt))}</td><td class="small">{UI.e(f["due"] or "-")}</td><td>{stat}</td></tr>')
+    if not trs:
+        trs = f'<tr><td class="muted">{tt("No findings recorded.", "Sin hallazgos registrados.")}</td></tr>'
+    add = ""
+    if work:
+        so = "".join(f'<option value="{k}">{UI.e(tt(*PG.SERVICE_LBL[k]))}</option>' for k in PG.SERVICES)
+        se = "".join(f'<option value="{k}">{UI.e(tt(en, es))}</option>' for k, en, es in PG.SEVERITIES)
+        ow = "".join(f'<option value="{k}">{UI.e(tt(en, es))}</option>' for k, en, es in PG.OWNERS)
+        add = (f'<details class="noprint" style="margin-top:10px"><summary class="btn sm ghost">{tt("Add finding", "Agregar hallazgo")}</summary>'
+               f'<form method="post" action="/program/{s.code}/finding" enctype="multipart/form-data" class="ptl">{csrf_field()}<div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">'
+               f'<div><label class="small">{tt("Source", "Origen")}</label><select name="source">{so}</select></div><div><label class="small">{tt("Severity", "Severidad")}</label><select name="severity">{se}</select></div>'
+               f'<div><label class="small">{tt("Area / equipment", "Área / equipo")}</label><input name="area" maxlength="120"></div>'
+               f'<div style="flex:1;min-width:220px"><label class="small">{tt("Finding and action", "Hallazgo y acción")}</label><input name="text" required maxlength="1000"></div>'
+               f'<div><label class="small">{tt("Responsible", "Responsable")}</label><select name="owner">{ow}</select></div><div><label class="small">{tt("Due", "Plazo")}</label><input type="date" name="due"></div>'
+               f'<div><label class="small">{tt("Photo / file", "Foto / archivo")}</label><input type="file" name="file"></div><button class="btn sm">{tt("Add", "Agregar")}</button></div></form></details>')
+    n_open = sum(1 for f in rows if f["status"] in ("open", "scheduled"))
+    return (f'<div class="card" style="margin-top:12px" id="findings"><h2>{tt("Findings and actions", "Hallazgos y acciones")}<span class="r muted">{n_open} {tt("open", "abiertos")} · {len(rows)} {tt("total", "total")}</span></h2>'
+            f'<div style="overflow-x:auto"><table class="t"><tr><th>{tt("Severity", "Severidad")}</th><th>{tt("Source", "Origen")}</th><th>{tt("Finding", "Hallazgo")}</th><th>{tt("Responsible", "Responsable")}</th><th>{tt("Due", "Plazo")}</th><th>{tt("Status", "Estado")}</th></tr>{trs}</table></div>'
+            f'<p class="small muted" style="margin-top:6px">{tt("High: affects safety, protection, production or a warranty - corrected on site or quoted within 2 working days. Medium: needs action or follow-up, no immediate risk. Low: minor, corrected during the visit.", "Alta: afecta seguridad, protección, generación o una garantía - se corrige en sitio o se cotiza en 2 días hábiles. Media: requiere acción o seguimiento, sin riesgo inmediato. Baja: menor, se corrige en la visita.")}</p>{add}</div>')
+
+
+def _prog_back(code: str, msg: str, err: bool = False):
+    from urllib.parse import quote
+    return redirect(f"/sites/{code}/?pmsg={quote(msg)}{'&perr=1' if err else ''}#program")
+
+
+@app.post("/program/<code>/step")
+def program_step(code):
+    need("program_work")
+    tt = t()
+    s = reg().site(code) or abort(404)
+    c = db()
+    ps = PG.site_row(c, PROGRAM_ID, s.code)
+    step = request.form.get("step", "")
+    action = request.form.get("action", "")
+    if step not in PG.STEP or action not in ("done", "plan", "undo"):
+        abort(400)
+    try:
+        if action == "plan":
+            PG.plan_step(c, PROGRAM_ID, ps, step, request.form.get("from", ""), request.form.get("to", ""), g.user["username"], ip())
+            return _prog_back(s.code, tt("Plan saved.", "Plan guardado."))
+        if action == "undo":
+            PG.undo_step(c, PROGRAM_ID, ps, step, g.user["username"], ip())
+            return _prog_back(s.code, tt("Undone.", "Deshecho."))
+        doc = None
+        if request.files.get("file") and request.files["file"].filename:
+            doc = _upload(request.files["file"], s.code, PG.DOC_FOLDER.get(step, "om_reports"))
+        PG.record_step(c, PROGRAM_ID, ps, step, request.form.get("done", ""), g.user["username"], ip(), ref=request.form.get("ref", ""),
+                       amount=request.form.get("amount") or None, note=request.form.get("note", ""), doc_id=doc, today=today_mx())
+        return _prog_back(s.code, f'{_step_lbl(step, tt)}: {tt("recorded.", "registrado.")}')
+    except PG.Invalid as exc:
+        return _prog_back(s.code, str(exc), err=True)
+
+
+@app.post("/program/<code>/accept")
+def program_accept(code):
+    need("program_decide")
+    tt = t()
+    s = reg().site(code) or abort(404)
+    c = db()
+    try:
+        PG.accept(c, PROGRAM_ID, PG.site_row(c, PROGRAM_ID, s.code), request.form.get("step", ""), g.user["username"], ip())
+    except (PG.Invalid, KeyError) as exc:
+        return _prog_back(s.code, str(exc), err=True)
+    return _prog_back(s.code, tt("Report accepted.", "Reporte aceptado."))
+
+
+@app.post("/program/<code>/decide")
+def program_decide(code):
+    need("program_decide")
+    tt = t()
+    s = reg().site(code) or abort(404)
+    c = db()
+    ok = request.form.get("approve") == "1"
+    try:
+        PG.decide(c, PROGRAM_ID, PG.site_row(c, PROGRAM_ID, s.code), ok, g.user["username"], ip(), request.form.get("note", ""))
+    except PG.Invalid as exc:
+        return _prog_back(s.code, str(exc), err=True)
+    return _prog_back(s.code, tt("Quotation approved.", "Cotización aprobada.") if ok else tt("Quotation declined.", "Cotización rechazada."))
+
+
+@app.post("/program/<code>/finding")
+def program_finding(code):
+    need("program_work")
+    tt = t()
+    s = reg().site(code) or abort(404)
+    c = db()
+    try:
+        doc = None
+        if request.files.get("file") and request.files["file"].filename:
+            doc = _upload(request.files["file"], s.code, "om_reports")
+        f = request.form
+        PG.add_finding(c, PROGRAM_ID, PG.site_row(c, PROGRAM_ID, s.code), f.get("source", ""), f.get("area", ""), f.get("text", ""),
+                       f.get("severity", ""), f.get("owner", ""), f.get("due", ""), g.user["username"], ip(), doc_id=doc)
+    except PG.Invalid as exc:
+        return _prog_back(s.code, str(exc), err=True)
+    return redirect(f"/sites/{s.code}/?pmsg={tt('Finding added.', 'Hallazgo agregado.')}#findings")
+
+
+@app.post("/program/finding/<int:fid>")
+def program_finding_status(fid: int):
+    need("program_work")
+    c = db()
+    try:
+        code = PG.set_finding(c, PROGRAM_ID, fid, request.form.get("status", ""), g.user["username"], ip())
+    except PG.Invalid:
+        abort(400)
+    return redirect(f"/sites/{code}/#findings")
+
+
+def _site_file_nav(s: R.Site, tt, in_prog: bool) -> str:
+    items = ([("#program", tt("Program", "Programa")), ("#findings", tt("Findings", "Hallazgos"))] if in_prog else []) + [
+        ("#documents", tt("Documents", "Documentos")), ("#tickets", tt("Tickets", "Tickets")), ("#monitoring", tt("Monitoring", "Monitoreo")),
+        ("#equipment", tt("Equipment", "Equipos")), ("#location", tt("Location", "Ubicación"))]
+    links = "".join('<a href="' + h + '">' + UI.e(lbl) + "</a>" for h, lbl in items)
+    return (f'<div class="sfnav noprint">{links}'
+            f'<a href="javascript:window.print()">🖨 {tt("Print site file", "Imprimir expediente")}</a></div>')
+
+
+def _site_prog_pill(code: str, tt, cache: Dict[str, PG.SiteView]) -> str:
+    sv = cache.get(code)
+    return f' {_phase_pill(sv.phase, tt)}' if sv else ""
+
+
+
+def _cli_seed_program(path: str, apply: bool) -> int:
+    """v412: load the server-only program file - first the sites the registry lacks (completion-only sites, with a
+    backup of registry.json), then the program rows. Without --apply: a dry run that only reports."""
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    errs = PG.validate(data)
+    if errs:
+        print("program file refused: " + "; ".join(errs))
+        return 1
+    rp = os.environ.get("ARGIA_PL_REGISTRY", R.DEFAULT_PATH)
+    with open(rp, encoding="utf-8") as fh:
+        rdata = json.load(fh)
+    merged, added = PG.merge_sites(rdata, data.get("new_sites", []))
+    R.parse(merged)                                    # a bad row stops here, before anything is written
+    have = {x["code"].upper() for x in merged["sites"]}
+    missing = [x["code"] for x in data["sites"] if x["code"].upper() not in have]
+    if missing:
+        print("program sites not in the registry: " + ", ".join(missing))
+        return 1
+    print(f"registry: {len(added)} site(s) to add: {', '.join(added) or '-'}")
+    if not apply:
+        c = S.connect(":memory:")
+        n = PG.seed(c, data, "dry-run")
+        print(f"program {data['program']}: {len(data['sites'])} sites; dry run on an empty store: {n}. Run again with --apply.")
+        return 0
+    if added:
+        bak = rp + ".bak_v412"
+        if not os.path.exists(bak):
+            with open(bak, "w", encoding="utf-8") as fh:
+                json.dump(rdata, fh, indent=1, ensure_ascii=False)
+            os.chmod(bak, 0o600)
+        tmp = rp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(merged, fh, indent=1, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, rp)
+    c = S.connect()
+    n = PG.seed(c, data, "seed")
+    print(f"program {data['program']}: {n}")
+    return 0
+
+
 def main(argv: List[str]) -> int:
     if len(argv) >= 2 and argv[1] == "--create-admin":
         if len(argv) < 5:
@@ -5863,6 +6381,8 @@ def main(argv: List[str]) -> int:
         n = S.seed_catalog(c, items, "seed")
         print(f"catalogue: {n} added, {len(items) - n} already present (never overwritten)")
         return 0
+    if len(argv) >= 3 and argv[1] == "--seed-program":
+        return _cli_seed_program(argv[2], "--apply" in argv)
     if len(argv) >= 3 and argv[1] == "--seed-parts":
         with open(argv[2], encoding="utf-8") as fh:
             items = json.load(fh)

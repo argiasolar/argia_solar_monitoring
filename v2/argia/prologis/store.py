@@ -51,6 +51,9 @@ PERMS = {
     "light_work": {"operator", "admin"},                  # v356: ARGIA works warranty claims and keeps the lighting calendar
     "light_request": {"manager", "operator", "admin"},    # v356: Prologis managers request an audit date
     "site_pin": {"manager", "operator", "admin"},         # v369: place a solar site's pin and save its picture
+    "program_work": {"operator", "admin"},                # v412: plan and record visits, reports, quotations, findings
+    "program_money": {"manager", "operator", "admin"},    # v412: FM tickets, prices, invoices, quotation amounts
+    "program_decide": {"manager", "admin"},               # v412: Prologis accepts reports and approves quotations
 }
 TICKET_STATUSES = [("NEW", "New", "Nuevo"), ("RESPONDED", "Responded", "Atendido"),
                    ("IN_PROGRESS", "In progress", "En curso"),
@@ -146,6 +149,8 @@ def connect(path: Optional[str] = None) -> sqlite3.Connection:
     _lightops.ensure(c)
     from argia.prologis import sitepins as _sitepins   # v369: solar site pins placed by hand
     _sitepins.ensure(c)
+    from argia.prologis import program as _program     # v412: the maintenance and completion program 2026-27
+    _program.ensure(c)
     return c
 
 

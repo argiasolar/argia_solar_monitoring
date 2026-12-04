@@ -122,6 +122,9 @@ prologis_app  GET    /map/
 prologis_app  GET    /map/pvout.png
 prologis_app  GET    /mfa
 prologis_app  GET    /password
+prologis_app  GET    /program/
+prologis_app  GET    /program/export.csv
+prologis_app  GET    /program/visits.ics
 prologis_app  GET    /projects/
 prologis_app  GET    /reports/
 prologis_app  GET    /reports/<month>/
@@ -181,6 +184,11 @@ prologis_app  POST   /maintenance/tasks/<int:tid>/active
 prologis_app  POST   /maintenance/visit
 prologis_app  POST   /mfa
 prologis_app  POST   /password
+prologis_app  POST   /program/<code>/accept
+prologis_app  POST   /program/<code>/decide
+prologis_app  POST   /program/<code>/finding
+prologis_app  POST   /program/<code>/step
+prologis_app  POST   /program/finding/<int:fid>
 prologis_app  POST   /projects/<pid>
 prologis_app  POST   /reports/<month>/publish
 prologis_app  POST   /reports/design

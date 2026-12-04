@@ -172,7 +172,7 @@ def parse(data: dict) -> Registry:
             errs.append(f"site {s.code}: duplicate code")
         if s.status not in ("operating", "pre_pto"):
             errs.append(f"site {s.code}: status must be operating or pre_pto")
-        if not (0 < s.kwp < 100000):
+        if not (0 < s.kwp < 100000 or (s.kwp == 0 and s.status == "pre_pto")):   # v412: 0 = size to confirm, before PTO only
             errs.append(f"site {s.code}: kwp out of range")
         if any(x not in SCOPES for x in s.scope):
             errs.append(f"site {s.code}: scope must be a list of {', '.join(SCOPES)}")

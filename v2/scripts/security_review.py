@@ -155,7 +155,7 @@ def parse_bans(lines: Iterable[str], since: dt.datetime) -> Dict[str, int]:
 
 
 # ------------------------------------------------------------------ report
-PLAIN_NAMES = ("prologis.db", "prologis.db-wal", "prologis.db-journal")
+PLAIN_NAMES = ("prologis.db",)            # prefix: also prologis.db-wal, prologis.db.bak-v356 (v420)
 PLAIN_ROOTS = ("/root", "/tmp", "/var/tmp", "/opt/argia", "/home")
 PLAIN_SKIP = ("/opt/argia/prologis", "/root/argia_v2", "/proc")
 
@@ -172,7 +172,7 @@ def plain_copies(roots=PLAIN_ROOTS, skip=PLAIN_SKIP, names=PLAIN_NAMES) -> List[
                 dirs[:] = []
                 continue
             dirs[:] = [x for x in dirs if x not in (".venv", "node_modules", ".git", "__pycache__")]
-            out += [os.path.join(d, f) for f in files if f in names]
+            out += [os.path.join(d, f) for f in files if f.startswith(names)]
     return sorted(set(out))
 
 

@@ -172,12 +172,15 @@ class TestPlainCopies:
         attic.mkdir(parents=True)
         (attic / "prologis.db").write_bytes(b"x")
         (attic / "registry.json").write_text("{}")
+        (tmp_path / "root" / "prologis.db.bak-v356").write_bytes(b"x")        # v420: the name found on pio06 the review missed
+        (tmp_path / "root" / "notprologis.db").write_bytes(b"x")
         (tmp_path / "opt" / "prologis_lighting_docs").mkdir()
         (tmp_path / "opt" / "prologis_lighting_docs" / "prologis.db-wal").write_bytes(b"x")
         (tmp_path / "root" / ".venv").mkdir()
         (tmp_path / "root" / ".venv" / "prologis.db").write_bytes(b"x")
         got = SR.plain_copies(roots=(str(tmp_path / "root"), str(tmp_path / "opt")), skip=(str(vault),))
-        assert got == sorted([str(attic / "prologis.db"), str(tmp_path / "opt" / "prologis_lighting_docs" / "prologis.db-wal")])
+        assert got == sorted([str(attic / "prologis.db"), str(tmp_path / "opt" / "prologis_lighting_docs" / "prologis.db-wal"),
+                              str(tmp_path / "root" / "prologis.db.bak-v356")])
 
     def test_reported_as_a_point(self):
         auth0 = {"ssh_ok": [], "ssh_failed": 0, "ssh_failed_top": {}, "sudo": []}

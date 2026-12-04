@@ -72,7 +72,7 @@ import time
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
-from flask import Flask, Response, abort, g, redirect, request, send_file
+from flask import Flask, Response, abort, g, redirect, request, send_file, stream_with_context
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -85,6 +85,7 @@ from argia.prologis import alarms as AL                   # noqa: E402
 from argia.prologis import program as PG                  # noqa: E402  (v412)
 from argia.prologis import meters as MT                   # noqa: E402  (v414)
 from argia.prologis import strings as STR                 # noqa: E402  (v414)
+from argia.prologis import drive_docs as DDOCS             # noqa: E402  (v415)
 from argia.prologis import assets as A                    # noqa: E402
 from argia.prologis import availability as AV             # noqa: E402
 from argia.prologis import catalog as CAT                 # noqa: E402
@@ -5235,12 +5236,31 @@ def lighting_doc(pid: int, n: int):
     f = files[n]
     base = os.path.realpath(os.path.join(LIGHT_DIR, "docs"))
     p = os.path.realpath(os.path.join(base, f["path"]))
-    if not p.startswith(base + os.sep) or not os.path.isfile(p):
+    if not p.startswith(base + os.sep):
         abort(404)
-    S.audit(db(), g.user["username"], ip(), "lighting_doc", f"P{pid}/{f['type']}", f["name"])
     mime = mimetypes.guess_type(f["name"])[0] or "application/octet-stream"
     inline = mime in ("application/pdf", "image/jpeg", "image/png") and request.args.get("dl") != "1"
-    r = send_file(p, mimetype=mime, as_attachment=not inline, download_name=f["name"], max_age=0)
+    if os.path.isfile(p):
+        S.audit(db(), g.user["username"], ip(), "lighting_doc", f"P{pid}/{f['type']}", f["name"])
+        r = send_file(p, mimetype=mime, as_attachment=not inline, download_name=f["name"], max_age=0)
+        r.headers["Cache-Control"] = "private, no-store"
+        return r
+    # v415: the server copy has moved to Google Drive - stream it from there (read-only robot account)
+    ent = DDOCS.load_map(LIGHT_DIR).get(f["path"])
+    if not ent:
+        abort(404)
+    try:
+        chunks, length = DDOCS.fetch(ent["id"])
+    except Exception as ex:
+        print(f"lighting doc P{pid}/{n} from Drive failed: {ex}", file=sys.stderr)
+        return Response(t()("The document is stored on Google Drive and could not be fetched just now. Please try again in a minute.",
+                            "El documento está en Google Drive y no se pudo obtener en este momento. Intente de nuevo en un minuto."),
+                        status=502, mimetype="text/plain")
+    S.audit(db(), g.user["username"], ip(), "lighting_doc", f"P{pid}/{f['type']}", f"{f['name']} (Drive)")
+    r = Response(stream_with_context(chunks), mimetype=mime, direct_passthrough=True)
+    r.headers.set("Content-Disposition", "inline" if inline else "attachment", filename=f["name"])
+    if length is not None:
+        r.headers["Content-Length"] = str(length)
     r.headers["Cache-Control"] = "private, no-store"
     return r
 

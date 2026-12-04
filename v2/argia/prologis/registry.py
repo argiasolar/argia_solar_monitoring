@@ -64,6 +64,7 @@ class Site:
     scope: Tuple[str, ...] = ()
     geo_note: str = ""
     pinned_by: str = ""                 # set when a person placed the pin in the portal (site_pins)
+    meters: Tuple[dict, ...] = ()       # v414: the energy-per-meter mapping set at onboarding [{id, name, kind, share}]
 
     @property
     def operating(self) -> bool:
@@ -164,7 +165,8 @@ def parse(data: dict) -> Registry:
                      in_operation=_iso(r.get("in_operation"), "in_operation", str(r.get("code"))),
                      pl_priority=(float(r["pl_priority"]) if r.get("pl_priority") not in (None, "") else None),
                      last_cleaning=_iso(r.get("last_cleaning"), "last_cleaning", str(r.get("code"))),
-                     scope=tuple(r.get("scope") or ()), geo_note=str(r.get("geo_note") or ""))
+                     scope=tuple(r.get("scope") or ()), geo_note=str(r.get("geo_note") or ""),
+                     meters=tuple(dict(x) for x in (r.get("meters") or ()) if isinstance(x, dict)))
         except (KeyError, TypeError, ValueError) as e:
             errs.append(f"site #{i + 1}: {e!r}")
             continue

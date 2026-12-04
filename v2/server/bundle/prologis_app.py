@@ -61,6 +61,7 @@ import hashlib
 import hmac
 import html
 import io
+import math
 import json
 import mimetypes
 import os
@@ -82,6 +83,8 @@ import prologis_ui as UI                                  # noqa: E402
 from plain_text import plain                              # noqa: E402
 from argia.prologis import alarms as AL                   # noqa: E402
 from argia.prologis import program as PG                  # noqa: E402  (v412)
+from argia.prologis import meters as MT                   # noqa: E402  (v414)
+from argia.prologis import strings as STR                 # noqa: E402  (v414)
 from argia.prologis import assets as A                    # noqa: E402
 from argia.prologis import availability as AV             # noqa: E402
 from argia.prologis import catalog as CAT                 # noqa: E402
@@ -992,7 +995,7 @@ def site_page(code):
         live_cards = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy")} {demo_tag(tt)}<span class="r">{UI.status_pill(x.status, tt)}</span></h2>{curve}
 <div class="small muted">{tt("Last reading", "Última lectura")} {x.last_seen or "-"} · {UI.num(x.kwh_today)} kWh {tt("today", "hoy")}</div></div>
 <div class="card"><h2>{tt("Health", "Salud")} {demo_tag(tt)}</h2>{donuts}<p class="small muted" style="margin-top:12px">{tt("Specific yield 30 d", "Rendimiento específico 30 d")}: <b>{UI.num(e30 / s.kwp, 0)} kWh/kWp</b> · {UI.num(e30 / 1000, 1)} MWh</p></div></div>
-<div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")} {demo_tag(tt)}<span class="r muted">{tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>"""
+<div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")} {demo_tag(tt)} <a class="btn sm ghost" href="/sites/{s.code}/strings">{tt("String map", "Mapa de cadenas")} ›</a><span class="r muted">{tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>"""
     else:
         live_cards = f'<div class="card" style="margin-top:16px"><h2>{tt("Not yet in operation", "Aún no en operación")}</h2><p>{tt("Permission to Operate planned", "Permiso de operación planeado")}: <b>{UI.e(s.pto)}</b>. {tt("Monitoring starts at the ARGIA onboarding inspection.", "El monitoreo inicia con la inspección de onboarding de ARGIA.")}</p></div>'
     st_lbl = dict((k, tt(en, es)) for k, en, es in S.TICKET_STATUSES + CAT.ORDER_STATUSES)
@@ -1187,7 +1190,8 @@ def site_photo_save(code):
 
 # ------------------------------------------------------------- v338: site handover from Prologis to ARGIA
 def _sites_tabs(on: str, tt) -> str:
-    tabs = [("list", "/sites/", tt("Sites", "Sitios")), ("handover", "/sites/handover/", tt("Handover", "Entrega"))]
+    tabs = [("list", "/sites/", tt("Sites", "Sitios")), ("handover", "/sites/handover/", tt("Handover", "Entrega")),
+            ("meters", "/sites/meters/", tt("Energy per meter", "Energía por medidor"))]          # v414
     return '<div class="tabs">' + "".join(f'<a class="tab{" on" if k == on else ""}" href="{h}">{UI.e(lbl)}</a>' for k, h, lbl in tabs) + "</div>"
 
 
@@ -6437,6 +6441,151 @@ def _cli_seed_program(path: str, apply: bool) -> int:
     n = PG.seed(c, data, "seed")
     print(f"program {data['program']}: {n}")
     return 0
+
+
+# ------------------------------------------------------------- v414: energy per meter and string-level monitoring (DEMO)
+def _demo_note(tt, en: str, es: str) -> str:
+    return (f'<div class="sample" style="border-radius:12px;margin:10px 0 0;text-align:left">{tt("DEMO", "DEMO")} - {tt(en, es)}</div>')
+
+
+@app.get("/sites/meters/")
+def meters_page():
+    """v414 (manual module 12): energy per Prologis meter, reconciled with the rooftop's inverters - DEMO."""
+    tt = t()
+    rg = reg()
+    op = rg.operating
+    today = today_mx()
+    last = today - dt.timedelta(days=1)
+    ym = request.args.get("m") or f"{last:%Y-%m}"
+    if not re.fullmatch(r"\d{4}-\d{2}", ym):
+        abort(400)
+    days = MT.month_days(ym, last)
+    sel = (request.args.get("site") or "").upper()
+    rows, detail, n_ok, n_check = "", "", 0, 0
+    for i, s in enumerate(op):
+        hist = {d.day: d.kwh for d in M.history(s, days[-1], len(days), i, len(op))} if days else {}
+        ms = MT.meters_of(s)
+        trows, tot, inv = MT.table(s.code, ms, [(d, hist.get(d, 0.0)) for d in days])
+        rc = MT.reconcile(tot, inv)
+        n_ok += rc.status == "ok"
+        n_check += rc.status == "check"
+        pill = {"ok": f'<span class="pill s-ok">{tt("Reconciled", "Conciliado")}</span>', "check": f'<span class="pill s-warn">{tt("Check", "Revisar")}</span>',
+                "no_data": f'<span class="pill s-off">{tt("No data", "Sin datos")}</span>'}[rc.status]
+        mcell = "<br>".join(f'{UI.e(m.name)} <span class="small muted">{UI.e(_lbl([(k, en, es) for k, (en, es) in MT.KINDS.items()], m.kind, tt))}</span>' for m in ms)
+        rows += (f'<tr><td><a href="/sites/meters/?m={ym}&site={s.code}#detail"><b>{UI.e(s.name)}</b></a><div class="small muted">{s.code}</div></td>'
+                 f'<td>{mcell}</td><td class="n">{UI.num(rc.meters_kwh)}</td><td class="n">{UI.num(rc.inverters_kwh)}</td>'
+                 f'<td class="n">{"-" if rc.diff_pct is None else f"{rc.diff_pct * 100:+.2f}%"}</td><td>{pill}</td></tr>')
+        if s.code == sel:
+            head = "".join(f'<th class="n">{UI.e(m.name)} kWh</th>' for m in ms)
+            gap = tt("no reading", "sin lectura")
+            body_ = "".join(f'<tr><td>{d:%d %b}</td>' + "".join(f'<td class="n">{UI.num(r[m.id], 1) if r[m.id] is not None else f"<span class=s-warn>{gap}</span>"}</td>' for m in ms)
+                            + f'<td class="n">{UI.num(k, 1)}</td></tr>' for d, r, k in trows)
+            foot = ("<tr><td><b>" + tt("Month", "Mes") + "</b></td>" + "".join(f'<td class="n"><b>{UI.num(tot[m.id], 1)}</b></td>' for m in ms)
+                    + f'<td class="n"><b>{UI.num(inv, 1)}</b></td></tr>')
+            detail = (f'<div class="card" style="margin-top:16px;overflow-x:auto" id="detail"><h2>{UI.e(s.name)} · {tt("day by day", "día por día")} {demo_tag(tt)}'
+                      f'<span class="r"><a href="/sites/meters/energy.csv?m={ym}&site={s.code}">CSV</a></span></h2>'
+                      f'<table class="t"><tr><th>{tt("Day", "Día")}</th>{head}<th class="n">{tt("Inverters kWh", "Inversores kWh")}</th></tr>{body_}{foot}</table></div>')
+    opts = "".join(f'<option value="{x}" {"selected" if x == ym else ""}>{x}</option>' for x in _months_back(last, 6))
+    body = f"""<div class="kick">{tt("Sites", "Sitios")}</div><h1 class="pt">{tt("Energy per meter", "Energía por medidor")}</h1>{_sites_tabs("meters", tt)}
+<p class="muted" style="max-width:980px">{tt("The energy at each Prologis meter (per building, tenant or interconnection point), day by day and per month, reconciled every month with the rooftop's inverters so the figures add up. Each meter is mapped once at onboarding to the inverters behind it.", "La energía en cada medidor de Prologis (por edificio, inquilino o punto de interconexión), por día y por mes, conciliada cada mes con los inversores del techo para que las cifras cuadren. Cada medidor se asigna una vez en el arranque a los inversores que tiene detrás.")}</p>
+{_demo_note(tt, "sample readings until Prologis's meters and their data connection are available; one meter per rooftop at the interconnection point until the mapping is set.", "lecturas de muestra hasta que estén disponibles los medidores de Prologis y su conexión de datos; un medidor por techo en el punto de interconexión hasta definir la asignación.")}
+<form method="get" style="margin:12px 0;display:flex;gap:8px;align-items:center"><label class="small">{tt("Month", "Mes")}</label><select name="m" onchange="this.form.submit()" style="width:auto">{opts}</select>
+<span class="small muted">{len(op)} {tt("rooftops", "techos")} · {n_ok} {tt("reconciled", "conciliados")} · {n_check} {tt("to check", "por revisar")} · {tt("tolerance", "tolerancia")} ±{MT.TOLERANCE * 100:.0f}%</span>
+<a class="btn sm ghost" href="/sites/meters/energy.csv?m={ym}" style="margin-left:auto">CSV</a></form>
+<div class="card" style="overflow-x:auto"><h2>{tt("Meters and reconciliation", "Medidores y conciliación")} {demo_tag(tt)}</h2><table class="t"><tr><th>{tt("Rooftop", "Techo")}</th><th>{tt("Meters", "Medidores")}</th><th class="n">{tt("Meters kWh", "Medidores kWh")}</th><th class="n">{tt("Inverters kWh", "Inversores kWh")}</th><th class="n">{tt("Difference", "Diferencia")}</th><th>{tt("Status", "Estado")}</th></tr>{rows}</table></div>{detail}"""
+    return page(tt("Energy per meter", "Energía por medidor"), body, "sites", sample=True)
+
+
+def _months_back(last: dt.date, n: int) -> List[str]:
+    out, y, m = [], last.year, last.month
+    for _ in range(n):
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    return out
+
+
+@app.get("/sites/meters/energy.csv")
+def meters_csv():
+    rg = reg()
+    op = rg.operating
+    last = today_mx() - dt.timedelta(days=1)
+    ym = request.args.get("m") or f"{last:%Y-%m}"
+    if not re.fullmatch(r"\d{4}-\d{2}", ym):
+        abort(400)
+    sel = (request.args.get("site") or "").upper()
+    days = MT.month_days(ym, last)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["sample", "site", "meter_id", "meter", "kind", "day", "kwh"])
+    for i, s in enumerate(op):
+        if sel and s.code != sel:
+            continue
+        hist = {d.day: d.kwh for d in M.history(s, days[-1], len(days), i, len(op))} if days else {}
+        ms = MT.meters_of(s)
+        for d, r, _k in MT.table(s.code, ms, [(d, hist.get(d, 0.0)) for d in days])[0]:
+            for m in ms:
+                w.writerow(["DEMO", s.code, m.id, m.name, m.kind, d.isoformat(), r[m.id]])
+    S.audit(db(), g.user["username"], ip(), "meters_export", ym, sel)
+    return Response("﻿" + buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="energy_per_meter_{ym}{("_" + sel) if sel else ""}_DEMO.csv"'})
+
+
+@app.get("/sites/<code>/strings")
+def strings_page(code):
+    """v414 (manual module 15): every string of a rooftop on a picture of the roof, coloured by its health against
+    its neighbours or by its inverter - DEMO (schematic roof, sample values) until onboarding."""
+    tt = t()
+    s = reg().site(code) or abort(404)
+    if not s.operating:
+        abort(404)
+    day = today_mx()
+    sv = STR.sample(s.code, s.kwp, day)
+    summ = STR.summary(sv)
+    col = {STR.SL.OK: "#1e9e5a", STR.SL.LOW: "#e8a23a", STR.SL.VLOW: "#d64545", STR.SL.ZERO: "#5b0f1e"}
+    inv_col = ["#2f6fdb", "#9b59d0", "#13a3b5", "#e05aa8", "#a07a3c", "#4a5d73", "#6b8e23", "#c0392b"]
+    lbl = {STR.SL.OK: tt("ok", "normal"), STR.SL.LOW: tt("low", "baja"), STR.SL.VLOW: tt("very low", "muy baja"), STR.SL.ZERO: tt("no current", "sin corriente")}
+    rule = {STR.SL.OK: tt("90 % or more of its neighbours", "90 % o más de sus vecinas"), STR.SL.LOW: tt("75 to 90 %", "75 a 90 %"),
+            STR.SL.VLOW: tt("below 75 %", "menos de 75 %"), STR.SL.ZERO: tt("no current while the neighbours produce (string off, open fuse or connector)",
+                                                                           "sin corriente mientras las vecinas producen (cadena apagada, fusible o conector abierto)")}
+    # the schematic roof: one block per inverter, strings as rows of modules
+    n_inv = max(x.inverter for x in sv)
+    per_row = 4 if n_inv > 4 else n_inv
+    bw, bh, gap = 220, 150, 18
+    W = per_row * (bw + gap) + gap
+    H = math.ceil(n_inv / per_row) * (bh + gap + 18) + gap
+    shapes = []
+    for x in sv:
+        bi = x.inverter - 1
+        bx = gap + (bi % per_row) * (bw + gap)
+        by = gap + (bi // per_row) * (bh + gap + 18) + 18
+        if x.input == 1:
+            shapes.append(f'<text x="{bx}" y="{by - 5}" font-size="12" font-weight="700" fill="#3c4b49">{tt("Inverter", "Inversor")} {x.inverter}</text>'
+                          f'<rect x="{bx - 4}" y="{by - 2}" width="{bw + 8}" height="{bh + 4}" rx="8" fill="none" stroke="{inv_col[bi % len(inv_col)]}" stroke-width="2" class="ib"/>')
+        r, c_ = (x.input - 1) // 2, (x.input - 1) % 2
+        sx, sy = bx + 6 + c_ * (bw / 2), by + 4 + r * (bh / 6.2)
+        title = f"{x.label} · {x.index * 100:.0f}% · {lbl[x.cls]}"
+        shapes.append(f'<rect x="{sx:.0f}" y="{sy:.0f}" width="{bw / 2 - 12:.0f}" height="{bh / 6.2 - 5:.0f}" rx="3" data-h="{col[x.cls]}" data-i="{inv_col[bi % len(inv_col)]}" '
+                      f'fill="{col[x.cls]}"><title>{UI.e(title)}</title></rect>'
+                      f'<text x="{sx + 4:.0f}" y="{sy + 13:.0f}" font-size="9.5" fill="#fff" pointer-events="none">S{x.input}</text>')
+    svg = f'<svg viewBox="0 0 {W} {H}" width="100%" style="max-width:{W}px;background:#eef2f1;border-radius:12px" id="roof">{"".join(shapes)}</svg>'
+    trs = "".join(f'<tr><td><span class="pill" style="background:{inv_col[(i - 1) % len(inv_col)]};color:#fff">{tt("Inverter", "Inversor")} {i}</span></td>'
+                  + "".join(f'<td class="n">{d[c] or "-"}</td>' for c in STR.CLASS_ORDER) + "</tr>" for i, d in sorted(summ.items()))
+    out_of_line = [x for x in sv if x.cls != STR.SL.OK]
+    flags = "".join(f'<li><b>{x.label}</b> · {x.index * 100:.0f}% {tt("of its neighbours", "de sus vecinas")} · <span style="color:{col[x.cls]};font-weight:700">{lbl[x.cls]}</span></li>' for x in out_of_line) \
+        or f'<li>{tt("Every string within 10 % of its neighbours.", "Todas las cadenas dentro del 10 % de sus vecinas.")}</li>'
+    legend = "".join(f'<span><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:{col[c]};vertical-align:-1px"></i> <b>{lbl[c]}</b> · {rule[c]}</span>' for c in STR.CLASS_ORDER)
+    body = f"""<div class="kick"><a href="/sites/{s.code}/">{UI.e(s.name)}</a></div><h1 class="pt">{tt("String-level monitoring", "Monitoreo a nivel de cadena")}</h1>
+<p class="muted" style="max-width:980px">{tt("A string is a row of modules on one inverter input. A damaged connector, an open fuse or a dirty row shows first as a string that produces less than its neighbours, long before the rooftop total moves.", "Una cadena es una serie de módulos en una entrada del inversor. Un conector dañado, un fusible abierto o una fila sucia aparecen primero como una cadena que produce menos que sus vecinas, mucho antes de que se note en el total del techo.")}</p>
+{_demo_note(tt, "schematic roof and sample values. At onboarding ARGIA places every string on the as-built drawing and the HelioScope design, numbered as on the plan, and reads each string's current from the inverters.", "techo esquemático y valores de muestra. En el arranque ARGIA ubica cada cadena en el plano as-built y en el diseño HelioScope, numerada como en el plano, y lee la corriente de cada cadena de los inversores.")}
+<div class="tabs" id="sview" style="margin-top:14px"><button type="button" class="tab on" data-v="h">{tt("Health", "Estado")}</button><button type="button" class="tab" data-v="i">{tt("Inverters", "Inversores")}</button></div>
+<div class="grid g2e" style="margin-top:10px"><div class="card" style="min-width:0"><h2>{UI.e(s.name)} · {len(sv)} {tt("strings", "cadenas")} · {n_inv} {tt("inverters", "inversores")} {demo_tag(tt)}</h2>{svg}
+<div class="legend small" style="margin-top:8px;display:flex;gap:14px;flex-wrap:wrap" id="lh">{legend}</div>
+<p class="small muted" style="margin-top:6px">{tt("Colour = the string's current over today against the median of its neighbours (same module, same roof plane). A colour is a pointer for the O&M team, not an alarm; a sustained drop raises an alarm and can open a work order.", "Color = la corriente de la cadena hoy contra la mediana de sus vecinas (mismo módulo, mismo plano de techo). Un color es una pista para el equipo de O&M, no una alarma; una baja sostenida levanta una alarma y puede abrir una orden de trabajo.")}</p></div>
+<div style="min-width:0"><div class="card"><h2>{tt("Out of line today", "Fuera de línea hoy")}</h2><ul style="margin:0;padding-left:18px">{flags}</ul></div>
+<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Strings per inverter", "Cadenas por inversor")}</h2><table class="t"><tr><th>{tt("Inverter", "Inversor")}</th>{"".join(f'<th class="n">{lbl[c]}</th>' for c in STR.CLASS_ORDER)}</tr>{trs}</table></div></div></div>
+<script>(function(){{var b=document.querySelectorAll('#sview .tab');b.forEach(function(x){{x.addEventListener('click',function(){{b.forEach(function(y){{y.classList.remove('on');}});x.classList.add('on');
+var v=x.dataset.v;document.querySelectorAll('#roof rect[data-h]').forEach(function(r){{r.setAttribute('fill',v==='h'?r.dataset.h:r.dataset.i);}});document.getElementById('lh').style.display=v==='h'?'':'none';}});}});}})();</script>"""
+    return page(tt("String-level monitoring", "Monitoreo a nivel de cadena"), body, "sites", sample=True)
 
 
 def main(argv: List[str]) -> int:

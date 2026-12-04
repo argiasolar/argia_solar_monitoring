@@ -141,7 +141,10 @@ prologis_app  GET    /sites/
 prologis_app  GET    /sites/<code>/
 prologis_app  GET    /sites/<code>/handover
 prologis_app  GET    /sites/<code>/photo.jpg
+prologis_app  GET    /sites/<code>/strings
 prologis_app  GET    /sites/handover/
+prologis_app  GET    /sites/meters/
+prologis_app  GET    /sites/meters/energy.csv
 prologis_app  GET    /tickets/
 prologis_app  GET    /tickets/<number>/
 prologis_app  GET    /tickets/new

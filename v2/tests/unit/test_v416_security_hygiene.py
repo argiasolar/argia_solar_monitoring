@@ -98,6 +98,20 @@ class TestSystemLogs:
         assert a["ssh_failed_top"] == {"198.51.100.66": 2, "198.51.100.67": 1}
         assert a["sudo"] == ["2026-12-02 09:00 zemel: /usr/bin/systemctl restart nginx"]
 
+    def test_openssh_98_session_tag(self):
+        """v417: Debian 13 (OpenSSH 9.8+) logs "sshd-session[pid]"; the first run on pio06 counted 0 sign-ins."""
+        lines = ["2026-12-04T21:09:43+01:00 h sshd-session[20133]: Accepted publickey for root from 192.0.2.10 port 17575 ssh2: ED25519 SHA256:Zz",
+                 "2026-12-04T21:09:44+01:00 h sshd-session[20134]: Failed password for invalid user test from 198.51.100.9 port 1 ssh2",
+                 "2026-12-04T21:09:45+01:00 h sshd-session[20135]: Invalid user oracle from 198.51.100.9 port 2"]
+        a = SR.parse_auth(lines, SINCE)
+        assert a["ssh_ok"] == {"root from 192.0.2.10 (publickey SHA256:Zz)": 1}
+        assert a["ssh_failed"] == 2 and a["ssh_failed_top"] == {"198.51.100.9": 2}
+
+    def test_logs_are_streamed_and_missing_files_skipped(self, tmp_path):
+        (tmp_path / "a.log").write_text("one\ntwo\n")
+        it = SR._read_lines([str(tmp_path / "missing.log"), str(tmp_path / "a.log")])
+        assert not isinstance(it, list) and list(it) == ["one", "two"]
+
     def test_parse_bans(self):
         lines = ["2026-11-20 01:00:00,1 fail2ban.actions [9]: NOTICE  [sshd] Ban 198.51.100.1",
                  "2026-12-01 01:00:00,1 fail2ban.actions [9]: NOTICE  [sshd] Ban 198.51.100.2",

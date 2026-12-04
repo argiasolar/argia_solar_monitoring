@@ -25,7 +25,7 @@ import pathlib
 import re
 import sqlite3
 import sys
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -90,8 +90,10 @@ def read_audit(db: str, since: dt.datetime) -> Optional[List[Tuple]]:
 
 
 # ------------------------------------------------------------------ pure: system logs
-_ACCEPT = re.compile(r"sshd\[\d+\]: Accepted (\w+) for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (SHA256:\S+))?")
-_FAILSSH = re.compile(r"sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?(\S+)|Invalid user (\S+)) from (\S+)")
+# OpenSSH 9.8+ (Debian 13) logs the session part as "sshd-session[pid]", older ones as "sshd[pid]" (v417: the first
+# run on pio06 counted 0 sign-ins because only "sshd[" was matched)
+_ACCEPT = re.compile(r"sshd(?:-session)?\[\d+\]: Accepted (\w+) for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (SHA256:\S+))?")
+_FAILSSH = re.compile(r"sshd(?:-session)?\[\d+\]: (?:Failed \w+ for (?:invalid user )?(\S+)|Invalid user (\S+)) from (\S+)")
 _SUDO = re.compile(r"sudo(?:\[\d+\])?:\s+(\S+) : .*COMMAND=(.*)$")
 _BAN = re.compile(r"\[(\S+)\] Ban (\S+)")
 
@@ -198,15 +200,15 @@ def build_report(week: str, period: str, platforms: Dict[str, Optional[Dict]], a
     return "\n".join(L) + "\n", attention
 
 
-def _read_lines(paths: List[str]) -> List[str]:
-    out = []
+def _read_lines(paths: List[str]) -> Iterator[str]:
+    """Lines of the files in order, streamed (auth.log is over 100 MB on pio06); a missing file is skipped."""
     for p in paths:
         try:
             with open(p, encoding="utf-8", errors="replace") as fh:
-                out.extend(fh.read().splitlines())
+                for ln in fh:
+                    yield ln.rstrip("\n")
         except OSError:
             pass
-    return out
 
 
 def main(argv: Optional[List[str]] = None) -> int:

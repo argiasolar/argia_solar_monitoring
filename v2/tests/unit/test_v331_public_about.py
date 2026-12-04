@@ -105,7 +105,8 @@ def test_other_pages_keep_their_csp(app_env):
 
 def test_only_about_joined_the_public_set(app_env):
     mod, _ = app_env
-    assert mod.PUBLIC == {"login", "login_post", "healthz", "brand", "lang", "favicon", "about"}
+    # v416: security_txt (the RFC 9116 security contact) is the only other public page since
+    assert mod.PUBLIC == {"login", "login_post", "healthz", "brand", "lang", "favicon", "about", "security_txt"}
 
 
 def test_everything_else_still_needs_the_login(app_env):

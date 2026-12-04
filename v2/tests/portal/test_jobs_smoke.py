@@ -63,6 +63,10 @@ JOBS = [
                       "--engine-url", "http://127.0.0.1:9/health", "--offer-url", "http://127.0.0.1:9/"],
      r"\[dry-run\] would send CRITICAL to the administrator"),
     ("server_sbom", ["--out", "{tmp}/sbom.json"], r"SBOM: [1-9]\d* components \(\d+ Debian packages, [1-9]\d* Python distributions\)"),   # v324
+    # v416: the weekly security review from invented logs (no mail, nothing on this machine read)
+    ("security_review", ["--no-mail", "--out", "{tmp}/review.txt", "--db", "Prologis={tmp}/none.db",
+                         "--auth-log", "{tmp}/auth.log", "--fail2ban-log", "{tmp}/f2b.log", "--scan-file", "{tmp}/scan.json"],
+     r"security review: \d{4}-W\d{2}, [1-9]\d* point\(s\) to look at"),
 ]
 
 # jobs that only act in daylight (MX): run with the clock pinned to noon
@@ -95,6 +99,8 @@ NOT_RUNNABLE_HERE = {
     "cfe_ingest.py": "loads the CSVs the office Pi uploads (server/bundle)",
     "db_backup.sh": "pg_dump of the production database",
     "drift_check": "compares /etc and /opt on pio06 with the repo",
+    "server_malware_scan": "runs ClamAV over the server (v416; command, parsing and alert mail tested in "
+                           "tests/unit/test_v416_security_hygiene.py, once against real clamscan when installed)",
 }
 
 

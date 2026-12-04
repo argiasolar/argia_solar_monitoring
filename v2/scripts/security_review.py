@@ -1,0 +1,266 @@
+"""Weekly security review of pio06 and the client platforms (v416).
+
+Policy pack v1.0, section 7 R5: "Authentication and administrator events shall be reviewed every week and the review
+recorded." Every Monday this job gathers the last 7 days and mails one short report to the Security Owner; the same
+report is kept in /root/argia_logs/security_review/ (the record). Read-only: it changes nothing on the server.
+
+What it reads:
+* the audit log of each client platform (Prologis, Irritec, MRP): sign-ins, failed sign-ins and lock-outs, user and
+  role changes, exports and document downloads, with the user and IP of the noteworthy ones;
+* /var/log/auth.log (and .1): SSH sign-ins by user, address and key, failed SSH attempts, sudo;
+* /var/log/fail2ban.log: bans per jail;
+* the latest weekly malware scan of the server (server_malware_scan.py) and of the Prologis encrypted volume state.
+
+  run_job.sh security-review security_review.py                 # report + mail
+  run_job.sh security-review security_review.py --no-mail --out /tmp/r.md
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import sqlite3
+import sys
+from typing import Dict, Iterable, List, Optional, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+PLATFORMS = (("Prologis", "/opt/argia/prologis/prologis.db"), ("Irritec", "/opt/argia/irritec/irritec.db"),
+             ("MRP", "/opt/argia/mrp/mrp.db"))
+OUT_DIR = os.environ.get("ARGIA_SECURITY_REVIEW_DIR", "/root/argia_logs/security_review")
+SCAN_FILE = os.environ.get("ARGIA_MALWARE_SCAN_FILE", "/root/argia_logs/malware_scan_latest.json")
+TO = os.environ.get("ARGIA_SECURITY_REVIEW_TO", "tomasz.zemelka@argia.com.mx")
+
+FAIL = {"login_fail", "login_locked", "mfa_fail"}
+SIGNIN = {"login_ok", "login_ok_no_mfa", "mfa_enrolled"}             # login_password_ok is only the first step
+ACCOUNT = {"user_create", "user_role", "user_disable", "user_password_reset", "user_mfa_reset", "password_change",
+           "setting", "site_pin", "site_pin_reset", "light_pin", "light_pin_reset", "contract_terms"}
+BLOCKED = {"upload_infected", "upload_refused", "doc_download_blocked", "equipment_import_refused"}
+
+
+def classify(action: str) -> str:
+    """failed / signin / account (users, roles, passwords, PINs, settings) / export / blocked / download / other."""
+    a = (action or "").lower()
+    if a in FAIL:
+        return "failed"
+    if a in SIGNIN:
+        return "signin"
+    if a in ACCOUNT or a.startswith("user_"):
+        return "account"
+    if a in BLOCKED:
+        return "blocked"
+    if "export" in a:
+        return "export"
+    if "download" in a:
+        return "download"
+    return "other"
+
+
+def summarize_audit(rows: Iterable[Tuple[str, str, str, str, str]]) -> Dict:
+    """rows: (ts_utc, username, ip, action, target). Counts per class, sign-ins per user, failures per IP, and the
+    account changes, exports, blocked files and MFA-exception sign-ins themselves (rare; each deserves a look)."""
+    c = collections.Counter()
+    users, fail_ip, notable = collections.Counter(), collections.Counter(), []
+    for ts, user, ip, action, target in rows:
+        k = classify(action)
+        c[k] += 1
+        if k == "signin":
+            users[user or "?"] += 1
+        if k == "failed":
+            fail_ip[ip or "?"] += 1
+        if k in ("account", "export", "blocked") or action == "login_ok_no_mfa":
+            notable.append(f"{(ts or '')[:16]} {user or '?'} {action} {target or ''}".strip())
+    return {"counts": dict(c), "signins_by_user": dict(users.most_common()), "failures_by_ip": dict(fail_ip.most_common(10)),
+            "notable": notable}
+
+
+def read_audit(db: str, since: dt.datetime) -> Optional[List[Tuple]]:
+    if not os.path.exists(db):
+        return None
+    c = sqlite3.connect(pathlib.Path(db).resolve().as_uri() + "?mode=ro", uri=True)   # read-only (Windows paths too)
+    try:
+        return c.execute("SELECT ts_utc, username, ip, action, target FROM audit WHERE ts_utc >= ? ORDER BY ts_utc",
+                         (since.strftime("%Y-%m-%d %H:%M:%S"),)).fetchall()
+    finally:
+        c.close()
+
+
+# ------------------------------------------------------------------ pure: system logs
+_ACCEPT = re.compile(r"sshd\[\d+\]: Accepted (\w+) for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (SHA256:\S+))?")
+_FAILSSH = re.compile(r"sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?(\S+)|Invalid user (\S+)) from (\S+)")
+_SUDO = re.compile(r"sudo(?:\[\d+\])?:\s+(\S+) : .*COMMAND=(.*)$")
+_BAN = re.compile(r"\[(\S+)\] Ban (\S+)")
+
+
+def log_time(line: str, year: int) -> Optional[dt.datetime]:
+    """Both syslog formats: ISO ('2026-12-04T13:24:27.1+01:00 host ...') and classic ('Dec  4 13:24:27 host ...')."""
+    m = re.match(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})", line)
+    if m:
+        return dt.datetime.fromisoformat(f"{m.group(1)} {m.group(2)}")
+    m = re.match(r"([A-Z][a-z]{2})\s+(\d{1,2}) (\d{2}:\d{2}:\d{2})", line)
+    if m:
+        try:
+            return dt.datetime.strptime(f"{year} {m.group(1)} {m.group(2)} {m.group(3)}", "%Y %b %d %H:%M:%S")
+        except ValueError:
+            return None
+    return None
+
+
+def parse_auth(lines: Iterable[str], since: dt.datetime) -> Dict:
+    ok, failed_by_ip, sudo = collections.Counter(), collections.Counter(), []
+    failed = 0
+    for ln in lines:
+        t = log_time(ln, since.year)
+        if t is None or t < since:
+            continue
+        m = _ACCEPT.search(ln)
+        if m:
+            ok[f"{m.group(2)} from {m.group(3)} ({m.group(1)}{' ' + m.group(4)[:20] if m.group(4) else ''})"] += 1
+            continue
+        m = _FAILSSH.search(ln)
+        if m:
+            failed += 1
+            failed_by_ip[m.group(3)] += 1
+            continue
+        m = _SUDO.search(ln)
+        if m:
+            sudo.append(f"{t:%Y-%m-%d %H:%M} {m.group(1)}: {m.group(2)[:80]}")
+    return {"ssh_ok": dict(ok.most_common()), "ssh_failed": failed, "ssh_failed_top": dict(failed_by_ip.most_common(5)), "sudo": sudo}
+
+
+def parse_bans(lines: Iterable[str], since: dt.datetime) -> Dict[str, int]:
+    c = collections.Counter()
+    for ln in lines:
+        t = log_time(ln, since.year)
+        if t is None or t < since:
+            continue
+        m = _BAN.search(ln)
+        if m:
+            c[m.group(1)] += 1
+    return dict(c.most_common())
+
+
+# ------------------------------------------------------------------ report
+def build_report(week: str, period: str, platforms: Dict[str, Optional[Dict]], auth: Dict, bans: Dict[str, int],
+                 scan: Optional[Dict], vault: str) -> Tuple[str, List[str]]:
+    """Plain-text report and the list of points that need a look (empty = nothing unusual)."""
+    attention: List[str] = []
+    L = [f"ARGIA weekly security review {week} ({period})", ""]
+    for name, s in platforms.items():
+        if s is None:
+            L.append(f"{name} platform: no database on this server")
+            continue
+        n = s["counts"]
+        L.append(f"{name} platform: {n.get('signin', 0)} sign-ins, {n.get('failed', 0)} failed / locked, "
+                 f"{n.get('account', 0)} account or setting changes, {n.get('export', 0)} exports, "
+                 f"{n.get('download', 0)} downloads, {n.get('blocked', 0)} files blocked")
+        if s["signins_by_user"]:
+            L.append("  signed in: " + ", ".join(f"{u} x{k}" for u, k in s["signins_by_user"].items()))
+        for ip, k in s["failures_by_ip"].items():
+            L.append(f"  failed from {ip}: {k}")
+            if k >= 10:
+                attention.append(f"{name}: {k} failed sign-ins from {ip}")
+        for e in s["notable"][:30]:
+            L.append(f"  - {e}")
+        if s["notable"]:
+            attention.append(f"{name}: {len(s['notable'])} account change(s), export(s) or blocked file(s) - check they were expected")
+    L += ["", f"Server SSH: {sum(auth['ssh_ok'].values())} sign-ins, {auth['ssh_failed']} failed attempts"]
+    for who, k in auth["ssh_ok"].items():
+        L.append(f"  {who}: {k}")
+    for ip, k in auth["ssh_failed_top"].items():
+        L.append(f"  failed from {ip}: {k}")
+    if auth["sudo"]:
+        L.append(f"  sudo: {len(auth['sudo'])}")
+        L += [f"    {s}" for s in auth["sudo"][:10]]
+    L.append("fail2ban bans: " + (", ".join(f"{j} {k}" for j, k in bans.items()) if bans else "none"))
+    if scan is None:
+        L.append("Malware scan of the server: no result yet")
+        attention.append("no weekly malware scan result")
+    else:
+        inf = scan.get("infected") or []
+        L.append(f"Malware scan of the server ({scan.get('date', '?')}): {scan.get('scanned_files', '?')} files, "
+                 f"{len(inf)} infected" + (f", scanner error rc {scan.get('rc')}" if scan.get("rc") not in (0, 1) else ""))
+        L += [f"  INFECTED {x}" for x in inf[:20]]
+        if inf:
+            attention.append(f"malware scan found {len(inf)} infected file(s)")
+        if scan.get("rc") not in (0, 1):
+            attention.append("malware scan did not complete")
+    L.append(f"Prologis encrypted volume: {vault}")
+    if "mounted: yes" not in vault:
+        attention.append("Prologis encrypted volume not mounted")
+    L += ["", "Needs a look: " + ("; ".join(attention) if attention else "nothing unusual"),
+          "", "Record: reply \"reviewed\" to this e-mail (or note what was done); this report is kept in "
+          f"{OUT_DIR} as the weekly review record (policy pack v1.0, section 7 R5)."]
+    return "\n".join(L) + "\n", attention
+
+
+def _read_lines(paths: List[str]) -> List[str]:
+    out = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                out.extend(fh.read().splitlines())
+        except OSError:
+            pass
+    return out
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--no-mail", action="store_true")
+    ap.add_argument("--out", help="write the report here instead of the record folder")
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--auth-log", default="/var/log/auth.log")
+    ap.add_argument("--fail2ban-log", default="/var/log/fail2ban.log")
+    ap.add_argument("--scan-file", default=SCAN_FILE, help="the weekly malware scan result")
+    ap.add_argument("--db", action="append", help="NAME=PATH (default: the three client platforms)")
+    a = ap.parse_args(argv)
+    now = dt.datetime.now()
+    since_local = now - dt.timedelta(days=a.days)
+    since_utc = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(days=a.days)
+    dbs = [tuple(x.split("=", 1)) for x in a.db] if a.db else list(PLATFORMS)
+    platforms = {}
+    for name, path in dbs:
+        rows = read_audit(path, since_utc)
+        platforms[name] = None if rows is None else summarize_audit(rows)
+    auth = parse_auth(_read_lines([a.auth_log + ".1", a.auth_log]), since_local)
+    bans = parse_bans(_read_lines([a.fail2ban_log + ".1", a.fail2ban_log]), since_local)
+    try:
+        with open(a.scan_file, encoding="utf-8") as fh:
+            scan = json.load(fh)
+    except (OSError, ValueError):
+        scan = None
+    vault_sh = "/opt/argia/bundle/prologis_vault.sh"
+    if os.path.exists(vault_sh):
+        import subprocess
+        vault = subprocess.run(["bash", vault_sh, "status"], capture_output=True, text=True).stdout.replace("\n", ", ").strip(", ")
+    else:
+        vault = "not on this server"
+    iso = now.isocalendar()
+    week = f"{iso[0]}-W{iso[1]:02d}"
+    text, attention = build_report(week, f"{since_local:%d %b} - {now:%d %b %Y}".replace(" - ", " to "), platforms, auth, bans, scan, vault)
+    out = a.out or os.path.join(OUT_DIR, f"security_review_{week}.txt")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(f"security review: {week}, {len(attention)} point(s) to look at, report {out}")
+    if not a.no_mail:
+        from argia.alerts import emailer
+        cfg = emailer.load_smtp()
+        if not cfg:
+            print("no SMTP configuration - report kept, not mailed")
+            return 1
+        subj = f"ARGIA security review {week}: " + (f"{len(attention)} point(s) to look at" if attention else "nothing unusual")
+        if not emailer.send(emailer.build_email(subj, text, cfg["SMTP_USER"], [TO]), cfg):
+            print("mail not sent - report kept")
+            return 1
+        print(f"mailed to {TO}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,7 @@
+[Unit]
+Description=ARGIA weekly security review every Monday 07:20 (v416)
+[Timer]
+OnCalendar=Mon *-*-* 07:20:00 America/Mexico_City
+Persistent=true
+[Install]
+WantedBy=timers.target

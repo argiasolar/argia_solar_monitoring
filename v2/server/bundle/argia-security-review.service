@@ -1,0 +1,10 @@
+[Unit]
+# v416: weekly security review (policy pack v1.0 section 7 R5): platform sign-ins, failed
+# sign-ins, account changes and exports, SSH and sudo, fail2ban bans, the malware scan
+# and the Prologis vault, mailed to the Security Owner and kept in
+# /root/argia_logs/security_review/ as the record. Read-only.
+Description=ARGIA weekly security review (v416)
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/root/argia_v2/v2/pi/run_job.sh security-review security_review.py

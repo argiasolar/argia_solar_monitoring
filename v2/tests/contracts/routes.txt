@@ -63,6 +63,7 @@ maint_app  POST   /t/<number>/priority
 maint_app  POST   /t/<number>/resolution
 maint_app  POST   /t/<number>/status
 prologis_app  GET    /
+prologis_app  GET    /.well-known/security.txt
 prologis_app  GET    /about
 prologis_app  GET    /about/
 prologis_app  GET    /admin/services/
@@ -133,6 +134,7 @@ prologis_app  GET    /reports/<month>/report.xlsx
 prologis_app  GET    /reports/design
 prologis_app  GET    /reports/design_template.csv
 prologis_app  GET    /reports/hse
+prologis_app  GET    /security.txt
 prologis_app  GET    /security/
 prologis_app  GET    /shop/
 prologis_app  GET    /shop/<code>

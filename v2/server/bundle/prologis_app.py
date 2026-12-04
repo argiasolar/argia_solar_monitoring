@@ -120,7 +120,7 @@ SECURE_COOKIE = os.environ.get("ARGIA_PL_INSECURE_COOKIE", "") != "1"
 MAX_UPLOAD = 50 * 1024 * 1024
 ALLOWED_EXT = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".dwg", ".dxf", ".xlsx", ".xls", ".csv", ".docx",
                ".doc", ".pptx", ".zip", ".txt", ".kmz", ".mp4", ".heic", ".mov"}      # v356: .mov - phone videos of a failed fixture
-PUBLIC = {"login", "login_post", "healthz", "brand", "lang", "favicon", "about"}
+PUBLIC = {"login", "login_post", "healthz", "brand", "lang", "favicon", "about", "security_txt"}
 # v331: the public product manual (Tomasz, 28 Oct: "available to anyone without a
 # need to login"). Server-only file, never in the public repo; the page is one
 # self-contained document (images and fonts embedded), so its own CSP allows
@@ -391,6 +391,28 @@ def flash(msg: str, err: bool = False) -> str:
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
+
+
+SECURITY_CONTACT = os.environ.get("ARGIA_SECURITY_CONTACT", "tomasz.zemelka@argia.com.mx")
+
+
+def security_txt_body(host: str, today: dt.date) -> str:
+    """RFC 9116 security contact (v416, policy pack v1.0 section 5 R9: a published security contact). Expires is always
+    180 days ahead (the RFC asks for less than a year), so the file never goes stale. Pure."""
+    exp = (today + dt.timedelta(days=180)).strftime("%Y-%m-%dT00:00:00Z")
+    lines = [f"Contact: mailto:{SECURITY_CONTACT}", f"Expires: {exp}", "Preferred-Languages: es, en"]
+    h = (host or "").split(":")[0].lower()
+    if re.fullmatch(r"[a-z0-9-]+\.argia\.com\.mx", h):
+        lines.append(f"Canonical: https://{h}/.well-known/security.txt")
+    return "\n".join(lines) + "\n"
+
+
+@app.get("/.well-known/security.txt", endpoint="security_txt")
+@app.get("/security.txt", endpoint="security_txt")
+def security_txt():
+    r = app.response_class(security_txt_body(request.host, dt.date.today()), mimetype="text/plain")
+    r.headers["Cache-Control"] = "max-age=86400"
+    return r
 
 
 @app.get("/brand/<name>")

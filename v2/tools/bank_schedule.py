@@ -17,6 +17,13 @@ schedule (the loans doctrine: never store what can be derived).
 Checks before anything is written (all at once): every row's payment = its parts; installments numbered
 1..n without gaps; amortizations add up to the credit amount; the loan id is new. Dry run by default; one
 transaction; a finance_audit row says what was loaded and from which credit.
+
+v423 (Tomasz, 23 Dec 2026: "make sure the sums ... are matching the contracts and loans and bank
+expectations"): MXN credits (``--currency MXN``: payment_mxn is the bank's figure, no FX columns, exactly like
+the loans migrated from v1); a printout made after the first installments were paid starts at #k - those
+earlier installments are given with ``--prior YYYY-MM=PAYMENT`` (interest only, said in the audit row); the
+loan's total is the bank's installment count (the highest number), not the row count (two installments in
+one month are one row: Pirelli's credit has 72 installments in 71 months).
 """
 from __future__ import annotations
 
@@ -84,8 +91,9 @@ def validate(head: Dict[str, str], rows: List[Installment], tol: float = 0.011) 
         raise Invalid("no installment rows found")
     if "amount" not in head:
         problems.append("credit amount not found in the header")
-    if [r.no for r in rows] != list(range(1, len(rows) + 1)):
-        problems.append("installments are not numbered 1..n without gaps")
+    start = rows[0].no
+    if start < 1 or [r.no for r in rows] != list(range(start, start + len(rows))):
+        problems.append("installments are not numbered k..n without gaps")
     for r in rows:
         parts = r.amortization + r.interest + r.insurance + r.vat
         if abs(parts - r.payment) > tol:
@@ -125,21 +133,40 @@ def months(rows: List[Installment], amount: float) -> List[MonthRow]:
     return out
 
 
+def with_prior(rows: List[MonthRow], prior: List[Tuple[str, float]], amount: float) -> List[MonthRow]:
+    """v423: installments the printout no longer shows (paid before it was printed) put in front, numbered
+    1..k-1, interest only (nothing owed was repaid yet). Refuses if they do not fit in front. Pure."""
+    if not prior:
+        return rows
+    first_no = min(rows[0].parts)
+    if len(prior) != first_no - 1:
+        raise Invalid(f"the table starts at #{first_no}: give exactly {first_no - 1} earlier installment(s)")
+    if [m for m, _ in prior] != sorted(m for m, _ in prior) or prior[-1][0] >= rows[0].ref_month:
+        raise Invalid("earlier installments must be in order and before the table's first month")
+    return [MonthRow(m, i + 1, round(p, 2), round(amount, 2), (i + 1,)) for i, (m, p) in enumerate(prior)] + rows
+
+
 def sql_load(loan_id: str, plant: str, project: str, bank: str, currency: str, amount: float, xr: float,
-             rows: List[MonthRow], credit: str, user: str) -> str:
-    """One transaction: the loan, its months, the derived span, an audit row. Pure."""
+             rows: List[MonthRow], credit: str, user: str, note: str = "") -> str:
+    """One transaction: the loan, its months, the derived span, an audit row. Pure.
+    MXN credits store the bank's figure in payment_mxn and leave payment_ccy / xr empty (as v1 did)."""
     q = lambda s: "'" + str(s).replace("'", "''") + "'"
+    mxn = currency.upper() == "MXN"
+    if mxn:
+        xr = 1.0
     vals = ",\n".join(f"({q(loan_id)}, DATE '{r.ref_month}-01', {r.installment_no}, {r.payment_ccy * xr:.2f}, "
-                      f"{r.payment_ccy:.2f}, {xr:.4f}, {r.balance_after_ccy * xr:.2f})" for r in rows)
+                      + ("NULL, NULL, " if mxn else f"{r.payment_ccy:.2f}, {xr:.4f}, ")
+                      + f"{r.balance_after_ccy * xr:.2f})" for r in rows)
     detail = (f"BanBajio credit {credit}: {currency} {amount:,.2f}, {len(rows)} months {rows[0].ref_month} to "
-              f"{rows[-1].ref_month}, total paid {sum(r.payment_ccy for r in rows):,.2f} {currency}, xr {xr:.4f}")
+              f"{rows[-1].ref_month}, total paid {sum(r.payment_ccy for r in rows):,.2f} {currency}"
+              + ("" if mxn else f", xr {xr:.4f}") + (f"; {note}" if note else ""))
     return ("BEGIN;\n"
             f"INSERT INTO loan (loan_id, plant_key, project_name, bank, currency, principal_mxn, total_installments,"
             f" first_month, last_month) VALUES ({q(loan_id)}, {q(plant)}, {q(project)}, {q(bank)}, {q(currency)},"
             f" {amount * xr:.2f}, {len(rows)}, DATE '{rows[0].ref_month}-01', DATE '{rows[-1].ref_month}-01');\n"
             "INSERT INTO loan_schedule (loan_id, ref_month, installment_no, payment_mxn, payment_ccy, xr,"
             " due_after_mxn) VALUES\n" + vals + ";\n"
-            f"UPDATE loan SET total_installments = s.n, first_month = s.f, last_month = s.l FROM (SELECT count(*) AS n,"
+            f"UPDATE loan SET total_installments = s.n, first_month = s.f, last_month = s.l FROM (SELECT max(installment_no) AS n,"
             f" min(ref_month) AS f, max(ref_month) AS l FROM loan_schedule WHERE loan_id = {q(loan_id)}) s"
             f" WHERE loan.loan_id = {q(loan_id)};\n"
             "INSERT INTO finance_audit (username, plant_key, loan_id, action, detail) VALUES "
@@ -163,13 +190,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--project", required=True)
     ap.add_argument("--bank", default="BanBajio")
     ap.add_argument("--currency", default="USD")
-    ap.add_argument("--xr", type=float, required=True, help="MXN per unit of the loan currency (projection)")
-    ap.add_argument("--user", default="argia-v422")
+    ap.add_argument("--xr", type=float, default=0.0, help="MXN per unit of the loan currency (projection); "
+                    "required unless --currency MXN")
+    ap.add_argument("--prior", action="append", default=[], metavar="YYYY-MM=PAYMENT",
+                    help="an installment paid before the printout (interest only); repeat in order")
+    ap.add_argument("--user", default="argia-v423")
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args(argv)
+    if a.currency.upper() != "MXN" and a.xr <= 0:
+        raise Invalid("--xr is required for a foreign-currency credit")
+    if a.currency.upper() == "MXN":
+        a.xr = 1.0
     head, rows = parse(open(a.table, encoding="utf-8").read())
     amount = validate(head, rows)
-    ms = months(rows, amount)
+    prior = []
+    for p_ in a.prior:
+        m_, _, v_ = p_.partition("=")
+        if not re.fullmatch(r"\d{4}-\d{2}", m_):
+            raise Invalid(f"--prior {p_!r}: expected YYYY-MM=PAYMENT")
+        prior.append((m_, _n(v_)))
+    ms = with_prior(months(rows, amount), prior, amount)
+    note = (f"{len(prior)} earlier installment(s) not on the printout entered by hand: "
+            + ", ".join(f"{m_} {v_:,.2f}" for m_, v_ in prior)) if prior else ""
     print(f"credit {head.get('credit')} opened {head.get('opened')} maturity {head.get('maturity')}: "
           f"{a.currency} {amount:,.2f}, {len(rows)} installments in {len(ms)} months "
           f"({ms[0].ref_month} to {ms[-1].ref_month}), interest {sum(r.interest for r in rows):,.2f}, "
@@ -187,8 +229,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("DRY RUN: nothing written")
         return 0
     _psql(sql_load(a.loan_id, a.plant, a.project, a.bank, a.currency, amount, a.xr, ms, head.get("credit", "?"),
-                   a.user))
-    back = _psql(f"SELECT count(*), sum(payment_ccy) FROM loan_schedule WHERE loan_id = '{a.loan_id}';")[0]
+                   a.user, note))
+    col = "payment_mxn" if a.currency.upper() == "MXN" else "payment_ccy"
+    back = _psql(f"SELECT count(*), sum({col}) FROM loan_schedule WHERE loan_id = '{a.loan_id}';")[0]
     ok = int(back[0]) == len(ms) and abs(float(back[1]) - sum(m.payment_ccy for m in ms)) < 0.05
     print(f"written: {back[0]} months, {float(back[1]):,.2f} {a.currency}; read back "
           + ("matches the table" if ok else "DOES NOT MATCH"))

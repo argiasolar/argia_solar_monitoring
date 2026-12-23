@@ -530,7 +530,8 @@ class TestV238FinancialCurrency:
         for kid in ("k_exp", "k_act", "k_net"):
             assert f'<span id="{kid}"> - </span> <span class="unit">MXN</span>' in rg, kid
         assert '<tr><th></th><th class="num">MXN</th></tr>' in rg                      # the two summary tables
-        assert 'data-en="Exp. revenue MXN"' in rg and 'data-en="Debt service MXN"' in rg and '<th class="num">O&M MXN</th>' in rg
+        assert 'data-en="Exp. revenue MXN"' in rg and 'data-en="Debt service MXN"' in rg
+        assert '<th class="num">O&M MXN</th>' not in rg      # v423: O&M column removed (Tomasz, 23 Dec 2026)
         assert 'all amounts MXN, sin IVA' in rg
         pg = (BUNDLE / "portal_gen.py").read_text(encoding="utf-8")
         assert 'all amounts MXN, sin IVA (LaaS USD fees at the loan FX)' in pg

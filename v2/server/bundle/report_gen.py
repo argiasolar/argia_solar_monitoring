@@ -470,7 +470,9 @@ def asset_name(k):
 # ================= financial atoms (daily, per asset) =================
 d0 = dt.date.fromisoformat('2024-02-29')
 d1 = dt.date.fromisoformat(asof)
-atoms = []  # [date, asset, actual_rev, expected_rev, om, debt]
+# v423 (Tomasz, 23 Dec 2026): "remove the O&M costs as they are added manually without any math
+# behind" - the page carries revenue and bank debt service only; DSCR = revenue / debt service.
+atoms = []  # [date, asset, actual_rev, expected_rev, debt]
 cur = d0
 while cur <= d1:
     ds = cur.isoformat()
@@ -481,42 +483,59 @@ while cur <= d1:
         c = contract.get((k, ym), {})
         act = daily.get((k, ds), 0.0) * t
         exp = (c.get('kwh', 0.0) / n) * t
-        om = plants[k]['om'] / n
         db = debt_m.get((k, ym), 0.0) / n
         if act or exp or db:
-            atoms.append([ds, k, round(act, 2), round(exp, 2), round(om, 2), round(db, 2)])
+            atoms.append([ds, k, round(act, 2), round(exp, 2), round(db, 2)])
     for k in LAAS:
         c = contract.get((k, ym), {})
         fee_mxn = c.get('fee', 0.0) * xr_m.get(ym, FX_FALLBACK)
         db = debt_m.get((k, ym), 0.0) / n
         if fee_mxn or db:
-            atoms.append([ds, k, round(fee_mxn / n, 2), round(fee_mxn / n, 2), 0.0, round(db, 2)])
+            atoms.append([ds, k, round(fee_mxn / n, 2), round(fee_mxn / n, 2), round(db, 2)])
     cur += dt.timedelta(days=1)
 
-loanpos = {}
-for k in PPA + LAAS:
-    ls = loans.get(k, [])
-    pick = None
-    for l in ls:
-        if l['first'][:10] <= asof <= (l['last'][:10] if l['last'] else '9999'):
-            if pick is None or l['first'] > pick['first']:
-                pick = l
-    if pick:
-        # position = the bank's installment number, not a row count -
-        # a loan a plant takes over mid-life (SLP1/Oliva, 2026-09) only
-        # stores the rows the plant carries, but the bank numbering on
-        # those rows is the true position (16/84, not 3/84).
-        _r = q(f"SELECT coalesce(max(installment_no),0) FROM loan_schedule "
-               f"WHERE loan_id='{pick['id']}' AND ref_month <= date '{asof}';")
-        paid = int(f(_r[0][0]) or 0) if _r and _r[0] else 0
-        loanpos[k] = f"{paid}/{pick['total']}"
-    else:
-        loanpos[k] = ' - '
+sched_no = {}   # loan_id -> {'YYYY-MM': installment_no}
+for r in q("SELECT loan_id, to_char(ref_month,'YYYY-MM'), installment_no FROM loan_schedule;"):
+    sched_no.setdefault(r[0], {})[r[1]] = int(f(r[2]))
+
+
+def loan_positions(k, ym):
+    """v423: 'paid/total' for EVERY loan of the asset active in month ym (a plant can carry two credits:
+    Pirelli since Nov 2026, Taigene's expansion), labelled by the loan id's suffix when there are several.
+    paid = the bank's installment number of the last month up to ym (a loan taken over mid-life keeps the
+    bank numbering: SLP1/Oliva shows 20/84, not 7/84); total = the bank's count (the higher of the loan row
+    and the schedule's highest installment number - two installments in one month are one row). Pure on
+    the loaded tables."""
+    out = []
+    for l in loans.get(k, []):
+        rows = sched_no.get(l['id'], {})
+        if not rows or not (min(rows) <= ym <= max(rows)):
+            continue
+        paid = max((n for m, n in rows.items() if m <= ym), default=0)
+        total = max(int(l['total'] or 0), max(rows.values()))
+        out.append((l['first'], l['id'], f"{paid}/{total}"))
+    out.sort()
+    if len(out) > 1:
+        return ' · '.join(f"{i.split('-')[-1]} {p}" for _, i, p in out)
+    return out[0][2] if out else ' - '
+
+
+def _months(a, b):
+    y, m = int(a[:4]), int(a[5:7])
+    while f'{y:04d}-{m:02d}' <= b:
+        yield f'{y:04d}-{m:02d}'
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+# per asset: {'YYYY-MM': position} for every month the page can show; the page picks the
+# month of the selected end date (the monthly mail prints a closed month, not today's position)
+loanpos = {k: {ym: loan_positions(k, ym) for ym in _months(d0.isoformat()[:7], asof[:7])}
+           for k in PPA + LAAS}
 
 assets_meta = {k: {'name': asset_name(k),
                    'type': 'PPA' if k in PPA else 'LaaS',
                    'kwp': plants[k]['kwp'] if k in plants else None,
-                   'loanpos': loanpos.get(k, ' - ')}
+                   'lp': {m: v for m, v in loanpos.get(k, {}).items() if v != ' - '}}
                for k in PPA + LAAS}
 
 # ================= shared page chrome (matches the ARGIA financial_report style) =================
@@ -1858,9 +1877,9 @@ def financial_body():
 </div>
 <style>
 /* v204: the mailed PDF is this page printed - one A4 page, no exceptions.
-   v255: that page is now LANDSCAPE. The per-asset table has nine columns
+   v255: that page is now LANDSCAPE. The per-asset table had nine columns
    (asset, type, expected, actual, O&M, debt service, loan position and both
-   DSCRs) and never fitted the 194mm of A4 portrait at 8mm margins. Nobody
+   DSCRs; eight since v423 dropped O&M) and never fitted the 194mm of A4 portrait at 8mm margins. Nobody
    noticed for months because the two ways of making this PDF disagree about
    overflow: a person pressing Ctrl+P gets Chrome's print dialog, which
    shrinks to fit, while scripts/financial_mail.py renders with
@@ -1903,12 +1922,12 @@ td.asset{{white-space:nowrap;}}
 <div class="card audit"><details><summary>{t("How these numbers are calculated","Cómo se calculan estos números")}</summary>
 <p><b>{t("Revenue (PPA):","Ingreso (PPA):")}</b> {t("measured daily energy × the contract tariff in force THAT month, from the migrated contract table (v1 ContractData). Revenue accrues daily by nature; it is an accrual estimate, never invoiced amounts. No IVA in any figure.","energía diaria medida × la tarifa contractual vigente ESE mes, de la tabla de contratos migrada (v1 ContractData). El ingreso se devenga por día; es un estimado devengado, nunca montos facturados. Ninguna cifra incluye IVA.")}</p>
 <p><b>{t("Expected revenue:","Ingreso esperado:")}</b> {t("contracted monthly kWh prorated per day × the same tariff - partial periods prorate by elapsed days.","kWh mensuales contratados prorrateados por día × la misma tarifa - periodos parciales se prorratean por días transcurridos.")}</p>
-<p><b>{t("LaaS fees:","Cuotas LaaS:")}</b> {t("monthly fee in native currency from the service contract (LOAX1 26,750 USD / LGTO1 15,233 USD); MXN value = fee × the loan-schedule FX of that month. Future months use the v1 projection (last known rate 17.98) - a projection, not a commitment.","cuota mensual en moneda nativa del contrato de servicio (LOAX1 26,750 USD / LGTO1 15,233 USD); valor MXN = cuota × tipo de cambio del mes según la tabla del crédito. Meses futuros usan la proyección v1 (última tasa conocida 17.98) - proyección, no compromiso.")}</p>
-<p><b>{t("Debt service:","Servicio de deuda:")}</b> {t("DERIVED as the sum of loan_schedule installments for the period - never a stored per-plant figure. Monthly installment in MXN from the bank amortization tables (v1 LoanPayments); USD loans: payment_ccy × FX, verified row-by-row at migration. Partial periods prorate by elapsed days. Principal+interest combined - v1 never stored the rate, so an interest/principal split is not derivable from this data.","DERIVADO como la suma de las cuotas de loan_schedule del periodo - nunca una cifra almacenada por planta. Cuota mensual en MXN de las tablas de amortización bancarias (v1 LoanPayments); créditos USD: payment_ccy × tipo de cambio, verificado fila por fila en la migración. Periodos parciales se prorratean por días. Capital+interés combinados - v1 nunca guardó la tasa, así que la división interés/capital no es derivable de estos datos.")}</p>
-<p><b>{t("Loan position:","Posición del crédito:")}</b> {t("installments paid / total per ACTIVE loan at the period's end month, from loan_schedule (completed loans drop out; several active loans would show separately).","cuotas pagadas / total por crédito ACTIVO al mes final del periodo, según loan_schedule (créditos concluidos salen; varios créditos activos se muestran por separado).")}</p>
+<p><b>{t("LaaS fees:","Cuotas LaaS:")}</b> {t("monthly fee in native currency from the service contract (contract table, month by month); MXN value = fee × the loan-schedule FX of that month. Future months use the v1 projection (last known rate 17.98) - a projection, not a commitment.","cuota mensual en moneda nativa del contrato de servicio (tabla de contratos, mes a mes); valor MXN = cuota × tipo de cambio del mes según la tabla del crédito. Meses futuros usan la proyección v1 (última tasa conocida 17.98) - proyección, no compromiso.")}</p>
+<p><b>{t("Debt service:","Servicio de deuda:")}</b> {t("DERIVED as the sum of loan_schedule installments for the period - never a stored per-plant figure. Monthly installment in MXN from the bank amortization tables (v1 LoanPayments); USD loans: payment_ccy × FX. Every loan was checked month by month against the BanBajio amortization tables on 23 Dec 2026 (v423). Partial periods prorate by elapsed days. Principal+interest combined - v1 never stored the rate, so an interest/principal split is not derivable from this data.","DERIVADO como la suma de las cuotas de loan_schedule del periodo - nunca una cifra almacenada por planta. Cuota mensual en MXN de las tablas de amortización bancarias (v1 LoanPayments); créditos USD: payment_ccy × tipo de cambio. Cada crédito se verificó mes a mes contra las tablas de amortización de BanBajío el 23 dic 2026 (v423). Periodos parciales se prorratean por días. Capital+interés combinados - v1 nunca guardó la tasa, así que la división interés/capital no es derivable de estos datos.")}</p>
+<p><b>{t("Loan position:","Posición del crédito:")}</b> {t("bank installment number reached / the bank's total, for every ACTIVE loan in the month of the period's end date, from loan_schedule (completed loans drop out; an asset with two credits shows both, e.g. L1 18/72 · L2 2/72).","número de cuota bancaria alcanzado / total del banco, por cada crédito ACTIVO en el mes de la fecha final del periodo, según loan_schedule (créditos concluidos salen; un activo con dos créditos muestra ambos, p. ej. L1 18/72 · L2 2/72).")}</p>
+<p><b>{t("No O&M cost:","Sin costo O&M:")}</b> {t("operating costs are not on this page - the flat per-plant figure used before v423 was a manual setting, not a calculation. Net cash = revenue - bank debt service.","los costos de operación no están en esta página - la cifra fija por planta usada antes de v423 era un ajuste manual, no un cálculo. Flujo neto = ingreso - servicio de deuda bancario.")}</p>
 <p><b>DSCR:</b> {t("Σ revenue ÷ Σ debt service for the same period - a debt-weighted aggregate, NOT an average of per-asset ratios (an average would let a small loan's high ratio mask a large loan's shortfall). An asset with no debt has no DSCR.","Σ ingreso ÷ Σ servicio de deuda del mismo periodo - agregado ponderado por deuda, NO un promedio de razones por activo (un promedio dejaría que la razón alta de un crédito pequeño oculte el déficit de uno grande). Un activo sin deuda no tiene DSCR.")}</p>
 <p><b>{t("FX position:","Posición cambiaria:")}</b> {usd_share:,.1f}% {t("of portfolio debt service is USD-denominated, matched by USD-indexed LaaS fees at the same rate - net portfolio FX exposure ≈ zero.","del servicio de deuda del portafolio está denominado en USD, cubierto por cuotas LaaS indexadas a USD a la misma tasa - exposición cambiaria neta ≈ cero.")}</p>
-<p><b>O&M:</b> {t("flat 3,000 MXN per PPA plant per month (plant config), prorated by elapsed days; no O&M cost is booked against LaaS fees.","3,000 MXN fijos por planta PPA al mes (configuración), prorrateado por días; no se registra costo O&M contra cuotas LaaS.")}</p>
 <p><b>{t("Pipeline:","Origen de datos:")}</b> {t("PostgreSQL argia_mont on pio06 (v1 history + v2 KPI, migrated 2026-08-25, totals verified against the v1/v2 reconciliation). This page embeds per-day figures computed server-side by the generator; the date picker only sums them - no financial logic runs in the browser.","PostgreSQL argia_mont en pio06 (historia v1 + KPI v2, migrado 2026-08-25, totales verificados contra la conciliación v1/v2). Esta página incluye cifras por día calculadas en el servidor; el selector de fechas solo las suma - ninguna lógica financiera corre en el navegador.")}</p>
 </details></div>
 {pdf_bottom()}
@@ -1925,30 +1944,29 @@ function compute(){{
  document.getElementById('ndays').textContent=days+' d';
  const hr=document.getElementById('hdr_range'); if(hr)hr.textContent=d0+' – '+d1;
  const per={{}};
- for(const k in META) per[k]={{act:0,exp:0,om:0,debt:0}};
- for(const a of A){{ if(a[0]>=d0&&a[0]<=d1&&per[a[1]]){{const p=per[a[1]];p.act+=a[2];p.exp+=a[3];p.om+=a[4];p.debt+=a[5];}} }}
- let T={{act:0,exp:0,om:0,debt:0}};
- for(const k in per){{T.act+=per[k].act;T.exp+=per[k].exp;T.om+=per[k].om;T.debt+=per[k].debt;}}
+ for(const k in META) per[k]={{act:0,exp:0,debt:0}};
+ for(const a of A){{ if(a[0]>=d0&&a[0]<=d1&&per[a[1]]){{const p=per[a[1]];p.act+=a[2];p.exp+=a[3];p.debt+=a[4];}} }}
+ let T={{act:0,exp:0,debt:0}};
+ for(const k in per){{T.act+=per[k].act;T.exp+=per[k].exp;T.debt+=per[k].debt;}}
  document.getElementById('k_exp').textContent=fmt(T.exp);
  document.getElementById('k_act').textContent=fmt(T.act);
- document.getElementById('k_net').textContent=fmt(T.act-T.om-T.debt);
- document.getElementById('k_de').textContent=T.debt? (100*(T.exp-T.om)/T.debt).toFixed(0)+'%':' - ';
- document.getElementById('k_da').textContent=T.debt? (100*(T.act-T.om)/T.debt).toFixed(0)+'%':' - ';
+ document.getElementById('k_net').textContent=fmt(T.act-T.debt);
+ document.getElementById('k_de').textContent=T.debt? (100*T.exp/T.debt).toFixed(0)+'%':' - ';
+ document.getElementById('k_da').textContent=T.debt? (100*T.act/T.debt).toFixed(0)+'%':' - ';
  const rows=(o,which)=>`
   <tr><th></th><th class="num">MXN</th></tr>
   <tr><td data-en="Revenue" data-es="Ingreso">Revenue</td><td class="num">${{fmt(which==='e'?o.exp:o.act)}}</td></tr>
-  <tr><td data-en="O&M costs" data-es="Costos O&M">O&M costs</td><td class="num">(${{fmt(o.om)}})</td></tr>
   <tr><td data-en="Debt service" data-es="Servicio de deuda">Debt service</td><td class="num">(${{fmt(o.debt)}})</td></tr>
   <tr><td><b data-en="Net cash after debt service" data-es="Flujo neto tras deuda">Net cash after debt service</b></td>
-      <td class="num"><b>${{fmt((which==='e'?o.exp:o.act)-o.om-o.debt)}}</b></td></tr>
+      <td class="num"><b>${{fmt((which==='e'?o.exp:o.act)-o.debt)}}</b></td></tr>
   <tr><td data-en="Portfolio DSCR" data-es="DSCR portafolio">Portfolio DSCR</td>
-      <td class="num">${{o.debt?pill(((which==='e'?o.exp:o.act)-o.om)/o.debt):' - '}}</td></tr>`;
+      <td class="num">${{o.debt?pill((which==='e'?o.exp:o.act)/o.debt):' - '}}</td></tr>`;
  document.getElementById('tbl_exp').innerHTML=rows(T,'e');
  document.getElementById('tbl_act').innerHTML=rows(T,'a');
  let h=`<tr><th data-en="Asset" data-es="Activo">Asset</th><th data-en="Type" data-es="Tipo">Type</th>
    <th class="num" data-en="Exp. revenue MXN" data-es="Ingreso esp. MXN">Exp. revenue MXN</th>
    <th class="num" data-en="Actual revenue MXN" data-es="Ingreso real MXN">Actual revenue MXN</th>
-   <th class="num">O&M MXN</th><th class="num" data-en="Debt service MXN" data-es="Serv. deuda MXN">Debt service MXN</th>
+   <th class="num" data-en="Debt service MXN" data-es="Serv. deuda MXN">Debt service MXN</th>
    <th class="num" data-en="Loan position" data-es="Posición crédito">Loan</th>
    <th class="num">DSCR exp.</th><th class="num">DSCR act.</th></tr>`;
  const order=Object.keys(per).sort((a,b)=>per[b].act-per[a].act);
@@ -1963,15 +1981,15 @@ function compute(){{
   h+=`<tr><td class="asset">${{nm}} <span class="sub">${{k}}${{m.kwp?' · '+Math.round(m.kwp)+' kWp':''}}</span></td>
    <td><span class="badge ${{m.type==='LaaS'?'laas':''}}">${{m.type}}</span></td>
    <td class="num">${{fmt(p.exp)}}</td><td class="num">${{fmt(p.act)}}</td>
-   <td class="num">${{p.om?fmt(p.om):'–'}}</td><td class="num">${{fmt(p.debt)}}</td>
-   <td class="num">${{m.loanpos}}</td>
-   <td class="num">${{p.debt?pill((p.exp-p.om)/p.debt):' - '}}</td>
-   <td class="num">${{p.debt?pill((p.act-p.om)/p.debt):' - '}}</td></tr>`;}}
+   <td class="num">${{fmt(p.debt)}}</td>
+   <td class="num">${{m.lp[d1.slice(0,7)]||' - '}}</td>
+   <td class="num">${{p.debt?pill(p.exp/p.debt):' - '}}</td>
+   <td class="num">${{p.debt?pill(p.act/p.debt):' - '}}</td></tr>`;}}
  h+=`<tr><td><b>PORTFOLIO</b></td><td></td><td class="num"><b>${{fmt(T.exp)}}</b></td>
-   <td class="num"><b>${{fmt(T.act)}}</b></td><td class="num">${{fmt(T.om)}}</td>
+   <td class="num"><b>${{fmt(T.act)}}</b></td>
    <td class="num"><b>${{fmt(T.debt)}}</b></td><td></td>
-   <td class="num">${{T.debt?pill((T.exp-T.om)/T.debt):''}}</td>
-   <td class="num">${{T.debt?pill((T.act-T.om)/T.debt):''}}</td></tr>`;
+   <td class="num">${{T.debt?pill(T.exp/T.debt):''}}</td>
+   <td class="num">${{T.debt?pill(T.act/T.debt):''}}</td></tr>`;
  document.getElementById('tbl_assets').innerHTML=h;
  try{{const l=localStorage.getItem('argia_lang')||'en';setLang(l);}}catch(e){{}}
 }}

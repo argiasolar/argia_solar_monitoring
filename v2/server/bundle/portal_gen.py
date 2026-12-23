@@ -465,7 +465,7 @@ def mon_wrap(title_en, title_es, kicker_en, kicker_es, body, on, buttons=''):
 
 
 def monitoring_performance():
-    """/monitoring/performance/ - 30-day PR, PR_STC, availability,
+    """/monitoring/performance/ - 30-day PR, availability (v421: PR_STC column removed),
     production vs expected, fleet totals (v213: was only on the old site)."""
     return mon_wrap('Performance', 'Desempeño',
                     '30-day PR · availability · production vs expected',

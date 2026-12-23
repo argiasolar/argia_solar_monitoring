@@ -151,6 +151,8 @@ def summary_table(designs: Dict[str, DM.Design], data, contract, plants: Dict[st
         (f"Contract {year}, MWh", f"Contrato {year}, MWh"), ("Design vs contract", "Diseño vs contrato")))
         + "".join(f"<th>EPI · {t(en, es)}</th>" for _, en, es, _, _ in ps) + "</tr>")
     body = []
+    tot = {"design": 0.0, "contract": 0.0, "design_c": 0.0, "con_n": 0, "n": 0,
+           "epi": [[0.0, 0.0, 0, 0] for _ in ps]}            # v421: summary row - per period act, exp, days, skipped
     ppa = sorted(k for k, p in plants.items() if p.get("portfolio") == "PPA")
     for k in sorted(designs) + [k for k in ppa if k not in designs]:
         nm = f'<a href="{link(k)}">{html.escape(name(k))}</a> <span class="tkey">{k}</span>'
@@ -164,11 +166,43 @@ def summary_table(designs: Dict[str, DM.Design], data, contract, plants: Dict[st
         ck = {m: contract.get((k, year, m)) for m in range(1, 13)}
         dvc = DM.design_vs_contract(d, year, ck)
         ctot = sum(v for v in ck.values() if v) if all(ck.values()) else None
-        cells = "".join(f"<td>{epi_cell(DM.epi(d, _operating(d, days, a, b), kwp))}</td>" for _, _, _, a, b in ps)
+        es_ = [DM.epi(d, _operating(d, days, a, b), kwp) for _, _, _, a, b in ps]
+        cells = "".join(f"<td>{epi_cell(e)}</td>" for e in es_)
+        dy = d.design_kwh_year(year)
+        tot["n"] += 1
+        tot["design"] += dy
+        if ctot is not None:
+            tot["contract"] += ctot
+            tot["design_c"] += dy
+            tot["con_n"] += 1
+        for acc, e in zip(tot["epi"], es_):
+            acc[0] += e.actual_kwh
+            acc[1] += e.expected_kwh
+            acc[2] += e.days
+            acc[3] += e.skipped
         body.append(f'<tr><td>{nm}</td><td class="num">{d.design_kwh_year(year) / 1000:,.1f}</td>'
                     f'<td class="num">{"" if ctot is None else f"{ctot / 1000:,.1f}"}</td>'
                     f'<td class="num">{" - " if dvc is None else f"{(dvc - 1) * 100:+,.1f}%"}</td>{cells}</tr>')
+    if tot["n"]:
+        body.append(total_row(tot, len(ps)))
     return f'<table>{head}{"".join(body)}</table>'
+
+
+def total_row(tot, n_periods: int) -> str:
+    """v421 (Tomasz, 23 Dec 2026): the summary row under the plants - design and contract MWh added up,
+    design vs contract over the plants that have both, each EPI = all actual energy / all design-expected
+    energy of the period (the plants weigh by their energy, as in the fleet tiles). Pure."""
+    n = tot["n"]
+    dvc = (f'{(tot["design_c"] / tot["contract"] - 1) * 100:+,.1f}%' if tot["contract"] else " - ")
+    con = f'{tot["contract"] / 1000:,.1f}' if tot["con_n"] else ""
+    if tot["con_n"] and tot["con_n"] < n:
+        con += f' <span class="muted">({tot["con_n"]} of {n})</span>'
+    cells = "".join(f"<td>{epi_cell(DM.Epi(a / x if x > 0 else None, a, x, days, sk))}</td>"
+                    for a, x, days, sk in tot["epi"][:n_periods])
+    lab = t(f"All PPA plants with a design ({n})", f"Todas las plantas PPA con diseño ({n})")
+    return (f'<tr style="font-weight:700;background:#eef3f2"><td>{lab}</td>'
+            f'<td class="num">{tot["design"] / 1000:,.1f}</td><td class="num">{con}</td>'
+            f'<td class="num">{dvc}</td>{cells}</tr>')
 
 
 def plant_card(k: str, d: DM.Design, days, plants: Dict[str, dict], today: dt.date,

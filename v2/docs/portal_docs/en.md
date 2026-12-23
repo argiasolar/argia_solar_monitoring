@@ -193,7 +193,9 @@ availability_30d = sum(availability_d x coverage_d) / sum(coverage_d)
 coverage_30d     = sum(coverage_d) / days owed
 ```
 
-![Performance: PR, PR_STC, availability and coverage per plant](performance)
+**Performance page:** PPA and CAPEX plants each have a summary row above the fleet total (energy added up, PR and availability weighted by kWp). **Expected kWh** is weather-adjusted: the plant's HelioScope design for the measured sun, or kWp x sun x expected factor where there is no design. **Contract kWh** is the contract curve for the same days: typical weather, not adjusted. A cloudy month therefore reads below contract while staying in line with Expected. Hover a column title for its definition.
+
+![Performance: PR, availability, expected and contract energy per plant](performance)
 
 ## Expected energy: the models {#expected}
 

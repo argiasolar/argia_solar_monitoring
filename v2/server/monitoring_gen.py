@@ -757,6 +757,13 @@ PERF = perf_summary(q(
     ", irradiance_kwh_m2"                              # v372: the design's expectation (perf_summary)
     f" FROM daily_production WHERE prod_date >= DATE '{TODAY}' - 30;"), TODAY, FIRST_DATES)
 
+# v421: the contract curve for the same 30 days (Performance page "Contract kWh"); CAPEX plants have none
+CONTRACT_M = {}
+for r in q("SELECT plant_key, year, month, contract_kwh FROM contract_monthly WHERE contract_kwh IS NOT NULL"
+           f" AND year >= extract(year from DATE '{TODAY}')::int - 1;"):
+    if len(r) >= 4 and f(r[3]) is not None:
+        CONTRACT_M[(r[0], int(r[1]), int(r[2]))] = f(r[3])
+
 PR_TREND = {}   # plant -> [(date, pr)] last 30d, for sparklines
 for r in q("SELECT plant_key, prod_date::text, pr FROM daily_production"
            f" WHERE prod_date >= DATE '{TODAY}' - 30 AND pr IS NOT NULL"
@@ -1993,96 +2000,176 @@ def cov_note(cov):
             f' title="share of the sunny hours with inverter readings">data {pct} of the time</div>')
 
 
-def performance_page(skin='old'):
-    """skin='portal' (v213) returns the body without the controls row."""
+# v421 (Tomasz, 23 Dec 2026): PR_STC column removed ("pointless"); PPA and CAPEX each get their own summary
+# row above the fleet total; Expected and Contract shown side by side, each header explaining its source.
+PERF_TIPS = {
+    'exp': ("What the plant should have produced with the sun that was actually measured on the same days. "
+            "Plants with a HelioScope design: that design (ARGIA Clean) for that sun, aged 0.55 %/yr - see Design "
+            "(EPI). Other plants: kWp x measured sun x the plant's expected factor. Weather-adjusted: a cloudy month lowers "
+            "it, so a shortfall points at the plant, not the weather.",
+            "Lo que la planta debió producir con el sol realmente medido en los mismos días. Plantas con diseño "
+            "HelioScope: ese diseño (ARGIA Clean) para ese sol, con envejecimiento de 0.55 %/año - ver Diseño (EPI). "
+            "Otras plantas: kWp x sol medido x el factor esperado de la planta. Ajustado al clima: un mes nublado lo baja, así un "
+            "faltante apunta a la planta y no al clima."),
+    'vsexp': ("Production / Expected kWh. Below 100 % = the plant made less than the measured sun allowed.",
+              "Producción / Esperado kWh. Abajo de 100 % = la planta produjo menos de lo que permitía el sol medido."),
+    'con': ("The contract's monthly energy (typical weather) spread evenly over the days of the month, for the same "
+            "days. A plant without a contract curve shows -. Not weather-adjusted: a cloudy month reads "
+            "below contract even when the plant is healthy.",
+            "La energía mensual del contrato (clima típico) repartida por igual entre los días del mes, para los mismos "
+            "días. Una planta sin curva de contrato muestra -. Sin ajuste al clima: un mes nublado queda "
+            "abajo del contrato aunque la planta esté sana."),
+    'vscon': ("Production / Contract kWh: the commercial view of the same 30 days.",
+              "Producción / Contrato kWh: la vista comercial de los mismos 30 días."),
+}
+
+
+def contract_window(rows, contract):
+    """v421: the contract's energy for the days of the performance window, plant by plant.
+    rows: (plant_key, 'YYYY-MM-DD') - the same daily_production days the production column sums;
+    contract: (plant, year, month) -> monthly contract kWh, spread evenly over the days of the month.
+    A plant with any day outside its contract curve gets None (CAPEX plants have no curve). Pure."""
+    import calendar as _cal
+    import datetime as _dt
+    out, missing = {}, set()
+    for r in rows:
+        if len(r) < 2:
+            continue
+        try:
+            d = _dt.date.fromisoformat(str(r[1])[:10])
+        except ValueError:
+            continue
+        c = contract.get((r[0], d.year, d.month))
+        if c is None:
+            missing.add(r[0])
+            continue
+        out[r[0]] = out.get(r[0], 0.0) + c / _cal.monthrange(d.year, d.month)[1]
+    return {k: (None if k in missing else out[k]) for k in set(out) | missing}
+
+
+def _perf_acc():
+    return {'kwp': 0.0, 'prod': 0.0, 'exp': 0.0, 'con': 0.0, 'prod_con': 0.0, 'w_pr': 0.0, 'kwp_pr': 0.0,
+            'w_av': 0.0, 'kwp_av': 0.0, 'w_cov': 0.0, 'kwp_cov': 0.0, 'n': 0}
+
+
+def _perf_add(a, kwp, p, con):
+    """Adds one plant to a group: energies are sums, PR and availability kWp-weighted (a 155 kWp plant
+    must not pull the number as hard as an 818 kWp one); the contract counts only plants that have one. Pure."""
+    a['n'] += 1
+    a['kwp'] += kwp
+    a['prod'] += p.get('prod') or 0.0
+    a['exp'] += p.get('exp') or 0.0
+    if con is not None:
+        a['con'] += con
+        a['prod_con'] += p.get('prod') or 0.0
+    if p.get('pr') is not None:
+        a['w_pr'] += p['pr'] * kwp
+        a['kwp_pr'] += kwp
+    if p.get('avail') is not None:
+        cov = p.get('coverage') if p.get('coverage') is not None else 1.0
+        a['w_av'] += p['avail'] * kwp * cov
+        a['kwp_av'] += kwp * cov
+        a['w_cov'] += kwp * cov
+    a['kwp_cov'] += kwp
+
+
+def _ratio(num, den):
+    return ' - ' if not num or not den else f'{100 * num / den:,.0f}%'
+
+
+def perf_total_row(a, en, es, strong=True):
+    """One summary row (a section or the fleet) from _perf_acc. Pure."""
+    bg = '#eef3f2' if strong else '#f6f8f9'
+    pr = ' - ' if not a['kwp_pr'] else f"{a['w_pr'] / a['kwp_pr']:.3f}"
+    av = ' - ' if not a['kwp_av'] else f"{100 * a['w_av'] / a['kwp_av']:,.1f}%"
+    cov = cov_note(a['w_cov'] / a['kwp_cov'] if a['kwp_cov'] else None)
+    con = ' - ' if not a['con'] else f"{a['con']:,.0f}"
+    return (f'<tr style="font-weight:700;background:{bg}">'
+            f'<td data-en="{en}" data-es="{es}">{en}</td>'
+            f"<td>{a['kwp']:,.0f}</td><td>{pr}</td><td></td><td>{av}{cov}</td>"
+            f"<td>{a['prod']:,.0f}</td><td>{a['exp']:,.0f}</td><td>{_ratio(a['prod'], a['exp'])}</td>"
+            f"<td>{con}</td><td>{_ratio(a['prod_con'], a['con'])}</td></tr>")
+
+
+def _perf_th(en, es, tip=None):
+    if not tip:
+        return f'<th data-en="{en}" data-es="{es}">{en}</th>'
+    return (f'<th title="{esc(tip[0])}" data-title-en="{esc(tip[0])}" data-title-es="{esc(tip[1])}"><span data-en="{en}" data-es="{es}">{en}</span>'
+            '<span class="ti" tabindex="0" aria-label="definition">i</span></th>')
+
+
+def perf_table_rows(plants, perf, contract30, link, spark):
+    """The rows of the 30-day performance table: PPA plants then their summary row, CAPEX plants then
+    theirs, then the fleet total. Pure given cov_note."""
     rows = []
-    # fleet summary: production/expected are straight sums; PR, PR_STC
-    # and availability are kWp-weighted means (a 155 kWp plant must not
-    # pull the fleet number as hard as an 818 kWp one)
-    t_kwp = t_prod = t_exp = 0.0
-    w_pr = w_prstc = w_av = w_cov = 0.0
-    kwp_pr = kwp_prstc = kwp_av = kwp_cov = 0.0
-    for section, keys in (
-            ('PPA', [k for k in sorted(PLANTS)
-                     if PLANTS[k]['portfolio'] == 'PPA']),
-            ('CAPEX', [k for k in sorted(PLANTS)
-                       if PLANTS[k]['portfolio'] == 'CAPEX'])):
-        if keys:
-            rows.append(f'<tr><td colspan="9" style="font-weight:700;'
-                        f'background:#fafbfc">{section}</td></tr>')
+    fleet = _perf_acc()
+    sections = [x for x in ('PPA', 'CAPEX') if any(p.get('portfolio') == x for p in plants.values())]
+    for section, label_en, label_es in (('PPA', 'PPA total', 'Total PPA'), ('CAPEX', 'CAPEX total', 'Total CAPEX')):
+        keys = [k for k in sorted(plants) if plants[k].get('portfolio') == section]
+        if not keys:
+            continue
+        rows.append(f'<tr><td colspan="10" style="font-weight:700;background:#fafbfc">{section}</td></tr>')
+        grp = _perf_acc()
         for pk in keys:
-            meta = PLANTS[pk]
-            p = PERF.get(pk, {})
-            pr = p.get('pr')
-            av = p.get('avail')
+            meta = plants[pk]
+            p = perf.get(pk, {})
+            pr, av = p.get('pr'), p.get('avail')
             prod, exp = p.get('prod'), p.get('exp')
-            ratio = (' - ' if not prod or not exp
-                     else f'{100*prod/exp:,.0f}%')
+            con = contract30.get(pk)
             pr_cls = ('' if pr is None else
                       (' class="st-PASS"' if pr >= 0.75 else
-                       (' class="st-REVIEW"' if pr >= 0.65
-                        else ' class="st-FAIL"')))
+                       (' class="st-REVIEW"' if pr >= 0.65 else ' class="st-FAIL"')))
             av_cls = ('' if av is None else
                       (' class="st-PASS"' if av >= 0.98 else
-                       (' class="st-REVIEW"' if av >= 0.95
-                        else ' class="st-FAIL"')))
-            prstc = p.get('pr_stc')
-            kwp = meta['kwp']
-            t_kwp += kwp
-            t_prod += prod or 0
-            t_exp += exp or 0
-            if pr is not None:
-                w_pr += pr * kwp; kwp_pr += kwp
-            if prstc is not None:
-                w_prstc += prstc * kwp; kwp_prstc += kwp
-            if av is not None:
-                cw = kwp * (p.get('coverage') if p.get('coverage') is not None else 1.0)
-                w_av += av * cw; kwp_av += cw
-                w_cov += kwp * (p.get('coverage') if p.get('coverage') is not None else 1.0)
-            kwp_cov += kwp
+                       (' class="st-REVIEW"' if av >= 0.95 else ' class="st-FAIL"')))
+            _perf_add(grp, meta['kwp'], p, con)
+            _perf_add(fleet, meta['kwp'], p, con)
             rows.append(
-                f'<tr><td><a href="{BASE}/{pk.lower()}/">{esc(meta["customer"])}'
+                f'<tr><td><a href="{link(pk)}">{esc(meta["customer"])}'
                 f'</a> <span class="tkey">{pk}</span></td>'
                 f'<td>{meta["kwp"]:,.0f}</td>'
                 f'<td{pr_cls}>{" - " if pr is None else f"{pr:.3f}"}</td>'
-                f'<td>{" - " if prstc is None else f"{prstc:.3f}"}</td>'
-                f'<td>{pr_sparkline(pk)}</td>'
+                f'<td>{spark(pk)}</td>'
                 f'<td{av_cls}>{" - " if av is None else f"{100*av:,.1f}%"}{cov_note(p.get("coverage"))}</td>'
                 f'<td>{" - " if prod is None else f"{prod:,.0f}"}</td>'
                 f'<td>{" - " if exp is None else f"{exp:,.0f}"}</td>'
-                f'<td>{ratio}</td></tr>')
-    t_ratio = ' - ' if not t_prod or not t_exp else f'{100*t_prod/t_exp:,.0f}%'
-    rows.append(
-        '<tr style="font-weight:700;background:#fafbfc">'
-        '<td data-en="FLEET TOTAL / kWp-weighted avg"'
-        ' data-es="TOTAL FLOTA / prom. ponderado por kWp">'
-        'FLEET TOTAL / kWp-weighted avg</td>'
-        f'<td>{t_kwp:,.0f}</td>'
-        f'<td>{" - " if not kwp_pr else f"{w_pr/kwp_pr:.3f}"}</td>'
-        f'<td>{" - " if not kwp_prstc else f"{w_prstc/kwp_prstc:.3f}"}</td>'
-        '<td></td>'
-        f'<td>{" - " if not kwp_av else f"{100*w_av/kwp_av:,.1f}%"}'
-        f'{cov_note(w_cov / kwp_cov if kwp_cov else None)}</td>'
-        f'<td>{t_prod:,.0f}</td><td>{t_exp:,.0f}</td>'
-        f'<td>{t_ratio}</td></tr>')
+                f'<td>{_ratio(prod, exp)}</td>'
+                f'<td>{" - " if con is None else f"{con:,.0f}"}</td>'
+                f'<td>{" - " if con is None else _ratio(prod, con)}</td></tr>')
+        n = grp['n']
+        if len(sections) > 1:                  # one kind only: its summary would repeat the fleet total
+                rows.append(perf_total_row(grp, f'{label_en} ({n} plant{"s" if n != 1 else ""})',
+                                       f'{label_es} ({n} planta{"s" if n != 1 else ""})', strong=False))
+    rows.append(perf_total_row(fleet, 'FLEET TOTAL / kWp-weighted avg', 'TOTAL FLOTA / prom. ponderado por kWp'))
+    return rows
+
+
+def performance_page(skin='old'):
+    """skin='portal' (v213) returns the body without the controls row."""
+    rows = perf_table_rows(PLANTS, PERF, CONTRACT30, lambda pk: f'{BASE}/{pk.lower()}/', pr_sparkline)
+    head = ('<tr>' + _perf_th('Plant', 'Planta') + '<th>kWp</th>' + _perf_th('Avg PR', 'PR prom.')
+            + _perf_th('PR trend (30d)', 'Tendencia PR (30d)') + _perf_th('Availability', 'Disponibilidad')
+            + _perf_th('Production kWh', 'Producción kWh')
+            + _perf_th('Expected kWh', 'Esperado kWh', PERF_TIPS['exp'])
+            + _perf_th('vs exp.', 'vs esp.', PERF_TIPS['vsexp'])
+            + _perf_th('Contract kWh', 'Contrato kWh', PERF_TIPS['con'])
+            + _perf_th('vs contract', 'vs contrato', PERF_TIPS['vscon']) + '</tr>')
     body = ('' if skin == 'portal' else controls()) + f'''
 <div class="card"><h2 data-en="Performance - last 30 days" data-es="Desempeño - últimos 30 días">Performance - last 30 days</h2>
-<table><tr><th data-en="Plant" data-es="Planta">Plant</th><th>kWp</th>
-<th data-en="Avg PR" data-es="PR prom.">Avg PR</th>
-<th title="temperature-corrected to 25°C cells" data-en="PR_STC" data-es="PR_STC">PR_STC</th>
-<th data-en="PR trend (30d)" data-es="Tendencia PR (30d)">PR trend (30d)</th>
-<th data-en="Availability" data-es="Disponibilidad">Availability</th>
-<th data-en="Production kWh" data-es="Producción kWh">Production kWh</th>
-<th data-en="Expected kWh" data-es="Esperado kWh">Expected kWh</th>
-<th data-en="vs exp." data-es="vs esp.">vs exp.</th></tr>
+<table>{head}
 {''.join(rows)}</table>
-<p class="note" data-en="PR and availability come from the daily KPI pipeline (vendor-counter-verified energy). PR_STC is temperature-corrected to 25°C cells (AGS-701 / IEC 61724-3) using measured, irradiance-weighted module temperature - only computed where a sensor exists, never estimated. Bands: PR green ≥0.75, amber 0.65–0.75; availability green ≥98% (IEC 63019), amber 95–98%. A PR needs at least 7 days in the window and a day above 1.05 is an input error, not a value ( - ). Availability (v310): 15-minute steps with the sun above 15°; an inverter producing is available, one at 0 W is not; time without readings is unknown unless the inverter's own day counter proves it produced, or - when the whole plant went silent (internet down) - the plant's energy as the vendor reported it once back online reaches its normal; unknown time is left out and shown as 'data x% of the time', never counted as an outage. Next: degradation vs the ≤0.4%/yr warranty."
- data-es="PR y disponibilidad provienen del pipeline diario de KPI. PR_STC está corregido a células de 25°C (AGS-701 / IEC 61724-3) con temperatura de módulo medida y ponderada por irradiancia - solo donde hay sensor, nunca estimado. Bandas: PR verde ≥0.75, ámbar 0.65–0.75; disponibilidad verde ≥98% (IEC 63019). Un PR necesita al menos 7 días en la ventana y un día arriba de 1.05 es un error de entrada, no un valor ( - ). Disponibilidad (v310): pasos de 15 minutos con el sol arriba de 15°; un inversor produciendo está disponible, uno en 0 W no; el tiempo sin lecturas es desconocido salvo que el contador diario del propio inversor pruebe que produjo, o - si toda la planta quedó sin señal (internet caído) - la energía que el proveedor reportó al volver la conexión alcance su normal; el tiempo desconocido queda fuera y se muestra como 'datos x% del tiempo', nunca como paro.">
-PR and availability come from the daily KPI pipeline.</p></div>'''
+<p class="note" data-en="Expected kWh is weather-adjusted (what the measured sun allowed: the plant's HelioScope design, or kWp x sun x expected factor where there is none); Contract kWh is the contract curve for the same days (typical weather). Hover a column title for its definition. PR and availability come from the daily KPI pipeline (vendor-counter-verified energy). Summary rows add up energy and weight PR and availability by kWp. Bands: PR green ≥0.75, amber 0.65–0.75; availability green ≥98% (IEC 63019), amber 95–98%. A PR needs at least 7 days in the window and a day above 1.05 is an input error, not a value ( - ). Availability (v310): 15-minute steps with the sun above 15°; an inverter producing is available, one at 0 W is not; time without readings is unknown unless the inverter's own day counter proves it produced, or - when the whole plant went silent (internet down) - the plant's energy as the vendor reported it once back online reaches its normal; unknown time is left out and shown as 'data x% of the time', never counted as an outage. Next: degradation vs the ≤0.4%/yr warranty."
+ data-es="Esperado kWh está ajustado al clima (lo que permitía el sol medido: el diseño HelioScope de la planta, o kWp x sol x factor esperado donde no lo hay); Contrato kWh es la curva del contrato para los mismos días (clima típico). Pase el cursor sobre el título de una columna para ver su definición. PR y disponibilidad provienen del pipeline diario de KPI. Las filas de resumen suman la energía y ponderan PR y disponibilidad por kWp. Bandas: PR verde ≥0.75, ámbar 0.65–0.75; disponibilidad verde ≥98% (IEC 63019). Un PR necesita al menos 7 días en la ventana y un día arriba de 1.05 es un error de entrada, no un valor ( - ). Disponibilidad (v310): pasos de 15 minutos con el sol arriba de 15°; un inversor produciendo está disponible, uno en 0 W no; el tiempo sin lecturas es desconocido salvo que el contador diario del propio inversor pruebe que produjo, o - si toda la planta quedó sin señal (internet caído) - la energía que el proveedor reportó al volver la conexión alcance su normal; el tiempo desconocido queda fuera y se muestra como 'datos x% del tiempo', nunca como paro.">
+Expected kWh is weather-adjusted; Contract kWh is the contract curve for the same days.</p></div>'''
     if skin == 'portal':
         return body
     return page('Performance', body,
                 '30-day PR · availability · production vs expected')
+
+
+# v421: the contract curve over the same daily_production days as the production column
+CONTRACT30 = contract_window(q("SELECT plant_key, prod_date::text FROM daily_production"
+                              f" WHERE prod_date >= DATE '{TODAY}' - 30;"), CONTRACT_M)
 
 
 def recon_split(recon_m):

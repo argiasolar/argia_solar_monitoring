@@ -193,7 +193,9 @@ disponibilidad_30d = suma(disponibilidad_d x cobertura_d) / suma(cobertura_d)
 cobertura_30d      = suma(cobertura_d) / días debidos
 ```
 
-![Desempeño: PR, PR_STC, disponibilidad y cobertura por planta](performance)
+**Página de desempeño:** las plantas PPA y las CAPEX tienen cada una su fila de resumen arriba del total de la flota (energía sumada, PR y disponibilidad ponderados por kWp). **Esperado kWh** está ajustado al clima: el diseño HelioScope de la planta para el sol medido, o kWp x sol x factor esperado donde no hay diseño. **Contrato kWh** es la curva del contrato para los mismos días: clima típico, sin ajuste. Por eso un mes nublado queda abajo del contrato y en línea con lo esperado. Pase el cursor sobre el título de una columna para ver su definición.
+
+![Desempeño: PR, disponibilidad, energía esperada y de contrato por planta](performance)
 
 ## Energía esperada: los modelos {#expected}
 

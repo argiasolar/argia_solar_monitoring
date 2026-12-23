@@ -57,6 +57,9 @@ def test_setup_says_om_is_not_used():
 
 def test_debt_text_says_the_tables_are_conservative():
     src = (V2 / "server" / "bundle" / "report_gen.py").read_text(encoding="utf-8")
-    assert "so this debt service is on the safe side" in src
-    assert "así que este servicio de deuda es conservador" in src
+    assert "So this debt service is on the safe side" in src
+    assert "Así que este servicio de deuda es conservador" in src
+    # v425: the v424 figure (75-85% of the interest) was a rough read; the July 2026 totals replace it
+    assert "75-85%" not in src and "about 10% more than what was really paid" in src
+    assert "could be checked only to Aug 2026" in src
     assert "(v1 LoanPayments)" not in src

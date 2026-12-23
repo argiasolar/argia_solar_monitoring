@@ -2022,7 +2022,14 @@ Paid history is immutable - edits apply from the chosen month forward.</p></div>
                  ' cost (MXN)</h2><table><tr><th>Plant</th><th>Customer</th>'
                  '<th data-en="Current" data-es="Actual">Current</th>'
                  '<th data-en="New value" data-es="Nuevo valor">New value</th>'
-                 '</tr>' + ''.join(om_rows) + '</table></div>')
+                 '</tr>' + ''.join(om_rows) + '</table>'
+                 # v424: since v423 the financial report carries no O&M (Tomasz, 23 Dec 2026: "added manually
+                 # without any math behind") - say so where the value is set, so nobody expects it to count
+                 '<p class="note" data-en="Not used by the financial report since v423 (23 Dec 2026): revenue and'
+                 ' bank debt service only. Kept for reference." data-es="No se usa en el reporte financiero desde'
+                 ' v423 (23 dic 2026): solo ingreso y servicio de deuda bancario. Se conserva como referencia.">'
+                 'Not used by the financial report since v423 (23 Dec 2026): revenue and bank debt service only.'
+                 ' Kept for reference.</p></div>')
 
     # ---- LaaS fees + PPA tariffs (contract_monthly, future months) ----
     fee_rows = []

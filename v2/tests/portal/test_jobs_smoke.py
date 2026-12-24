@@ -88,6 +88,7 @@ NOT_RUNNABLE_HERE = {
     "string_daily": "calls the Growatt API for string data",
     "meter_collect": "calls the Huawei / Growatt APIs for the grid meters (v385)",
     "satellite_check": "calls the satellite irradiance service on the internet",
+    "fx_sync": "reads Banxico's web page (v426; run against the test database in tests/portal/test_v426_fx_and_actuals_pg.py)",
     "soiling_check": "reads the Google Sheet",
     "archive_month_pg": "uploads to Google Drive",
     "telemetry_archive": "uploads to Google Drive",

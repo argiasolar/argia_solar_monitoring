@@ -232,7 +232,6 @@ setup_app  POST   /add
 setup_app  POST   /delete
 setup_app  POST   /finance/extend
 setup_app  POST   /finance/fee
-setup_app  POST   /finance/fx
 setup_app  POST   /finance/om
 setup_app  POST   /finance/payments
 setup_app  POST   /finance/prbaseline

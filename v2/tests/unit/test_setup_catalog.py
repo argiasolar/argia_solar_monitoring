@@ -140,7 +140,7 @@ class TestRoutes:
                  "/maint/add", "/maint/close", "/maint/approve", "/maint/delete",
                  "/mail/add", "/mail/toggle", "/mail/delete",
                  "/finance/om", "/finance/prbaseline", "/finance/sla", "/finance/principal",
-                 "/finance/payments", "/finance/fx", "/finance/extend", "/finance/truncate",
+                 "/finance/payments", "/finance/extend", "/finance/truncate",
                  "/finance/fee", "/finance/tariff", "/account/change", "/account/profile"}
     OLD_GETS = {"/", "/finance", "/account/", "/account/whoami", "/healthz"}
     NEW_GETS = {"/people/", "/plants/", "/finance/", "/cfe/", "/system/"}

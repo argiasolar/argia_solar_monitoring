@@ -1969,13 +1969,10 @@ Paid history is immutable - edits apply from the chosen month forward.</p></div>
 <label data-en="from" data-es="desde">from</label>
 <input type="month" name="from_month" min="{m0}" value="{m0}">
 <button class="btn" data-en="Apply" data-es="Aplicar">Apply</button></form>''')
-        fx_form = (f'''<form method="post" action="/setup/finance/fx" style="display:inline">
-{csrf}<input type="hidden" name="loan_id" value="{e(lid)}">
-<label>FX USD/MXN</label>
-<input type="text" name="rate" size="7" placeholder="{_fin_fmt(next_xr, 4)}">
-<label data-en="from" data-es="desde">from</label>
-<input type="month" name="from_month" min="{m0}" value="{m0}">
-<button class="btn" data-en="Apply" data-es="Aplicar">Apply</button></form>''') if usd else ''
+        # v426: the rate is Banxico's FIX, set every day by scripts/fx_sync.py - a typed one would be gone tomorrow
+        fx_form = ('<span class="note" data-en="Exchange rate: automatic, Banxico FIX (daily)"'
+                   ' data-es="Tipo de cambio: automático, FIX de Banxico (diario)">'
+                   'Exchange rate: automatic, Banxico FIX (daily)</span>') if usd else ''
         principal_form = (f'''<form method="post" action="/setup/finance/principal" style="display:inline">
 {csrf}<input type="hidden" name="loan_id" value="{e(lid)}">
 <label data-en="Principal MXN" data-es="Principal MXN">Principal MXN</label>
@@ -2308,24 +2305,6 @@ def finance_payments():
         me, info[0], lid, 'payments',
         f'{lid}: payment {amount:,.2f} {"USD" if usd else "MXN"} from {from_ym}',
         [sql]))
-
-
-@app.post('/finance/fx')
-def finance_fx():
-    me = _fin_guard()
-    if not me:
-        return stale_page()
-    lid = (request.form.get('loan_id') or '').strip()
-    info = _fin_loan(lid)
-    from_ym = fin.parse_month(request.form.get('from_month'),
-                              min_month=_fin_month_now())
-    rate = fin.parse_num(request.form.get('rate'), fin.FX_MIN, fin.FX_MAX)
-    if not info or info[1] != 'USD' or not from_ym or rate is None:
-        return finance_page(msg='FX: invalid loan/month/rate - nothing saved')
-    return finance_page(msg=_fin_write(
-        me, info[0], lid, 'fx',
-        f'{lid}: FX projection {rate:.4f} USD/MXN from {from_ym}',
-        [fin.sql_set_fx(lid, from_ym, rate)]))
 
 
 @app.post('/finance/extend')

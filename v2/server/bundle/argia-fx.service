@@ -1,0 +1,8 @@
+[Unit]
+Description=ARGIA exchange rate: Banxico FIX into fx_rate and the USD loan months (v426)
+Wants=network-online.target
+After=network-online.target postgresql.service
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/root/argia_v2/v2/pi/run_job.sh fx fx_sync.py --apply

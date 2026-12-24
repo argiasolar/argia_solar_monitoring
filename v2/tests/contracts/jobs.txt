@@ -22,6 +22,7 @@ argia-fin-savio  |  *-*-* 12:40:00  |  fin_savio_recon.py
 argia-fin  |  (service)  |  fin_app.py
 argia-finmail-monthly  |  *-*-01 23:59:00 America/Mexico_City  |  financial_mail.py
 argia-finmail-weekly  |  Fri *-*-* 23:59:00 America/Mexico_City  |  financial_mail.py
+argia-fx  |  *-*-* 18:40:00 America/Mexico_City  |  fx_sync.py
 argia-invoice  |  *-*-01 07:30:00 America/Mexico_City  |  invoice_publish.py
 argia-irritec-alarms  |  *:3/5  |  prologis_app.py
 argia-irritec-scan  |  *:4/5  |  prologis_app.py

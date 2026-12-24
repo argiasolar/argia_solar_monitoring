@@ -164,15 +164,6 @@ def sql_set_payment_ccy(loan_id: str, from_ym: str, amount: float) -> str:
             % (amount, amount, sq(loan_id), month_date(from_ym)))
 
 
-def sql_set_fx(loan_id: str, from_ym: str, rate: float) -> str:
-    """Future FX projection; MXN recomputed from the authoritative CCY."""
-    return ("UPDATE loan_schedule SET xr = %.4f,"
-            " payment_mxn = round(payment_ccy * %.4f, 2)"
-            " WHERE loan_id = %s AND ref_month >= %s"
-            " AND payment_ccy IS NOT NULL;"
-            % (rate, rate, sq(loan_id), month_date(from_ym)))
-
-
 def sql_truncate(loan_id: str, from_ym: str) -> List[str]:
     """Drop future (unpaid, projected) rows and refresh the loan span."""
     return [

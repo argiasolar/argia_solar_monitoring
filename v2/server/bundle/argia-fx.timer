@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily Banxico FIX, 18:40 MX (the FIX is set at noon)
+[Timer]
+OnCalendar=*-*-* 18:40:00 America/Mexico_City
+Persistent=true
+[Install]
+WantedBy=timers.target

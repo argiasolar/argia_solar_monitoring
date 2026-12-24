@@ -72,14 +72,8 @@ class TestMonthsSeq:
 class TestSqlBuilders:
     def test_payment_edits_only_touch_the_future(self):
         for sql in (fin.sql_set_payment_mxn("GTO1-L1", "2026-10", 120000),
-                    fin.sql_set_payment_ccy("LOAX1-L1", "2026-10", 12000),
-                    fin.sql_set_fx("LOAX1-L1", "2026-10", 18.5)):
+                    fin.sql_set_payment_ccy("LOAX1-L1", "2026-10", 12000)):
             assert "ref_month >= DATE '2026-10-01'" in sql
-
-    def test_fx_recomputes_mxn_from_the_authoritative_ccy(self):
-        sql = fin.sql_set_fx("LOAX1-L1", "2026-10", 18.5)
-        assert "payment_mxn = round(payment_ccy * 18.5000, 2)" in sql
-        assert "payment_ccy IS NOT NULL" in sql
 
     def test_usd_payment_edit_keeps_ccy_authoritative(self):
         sql = fin.sql_set_payment_ccy("LGTO1-L1", "2026-10", 11818.06)
@@ -117,7 +111,7 @@ class TestSqlBuilders:
 
 class TestSetupAppWiring:
     ROUTES = ("finance_om", "finance_principal", "finance_payments",
-              "finance_fx", "finance_extend", "finance_truncate",
+              "finance_extend", "finance_truncate",
               "finance_fee", "finance_tariff")
 
     def _body(self, name):
@@ -133,7 +127,7 @@ class TestSetupAppWiring:
             assert "stale_page()" in body, name
 
     def test_every_bulk_edit_validates_the_from_month_against_now(self):
-        for name in ("finance_payments", "finance_fx", "finance_truncate",
+        for name in ("finance_payments", "finance_truncate",
                      "finance_fee", "finance_tariff"):
             assert "min_month=_fin_month_now()" in self._body(name), name
 

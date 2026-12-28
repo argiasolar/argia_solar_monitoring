@@ -39,6 +39,8 @@ argia-portal-check  |  *-*-* *:02/30:00  |  portal_check.py
 argia-portal-gen  |  *:0/5  |  portal_gen.py
 argia-ppa-monthly  |  *-*-* 07:40:00 America/Mexico_City  |  ppa_monthly_gen.py
 argia-prologis-alarms  |  *:2/5  |  prologis_app.py
+argia-prologis-hark-daily  |  *-*-* 01:10:00 America/Mexico_City  |  prologis_hark.py
+argia-prologis-hark  |  *:06/20  |  prologis_hark.py
 argia-prologis-scan  |  *:3/5  |  prologis_app.py
 argia-prologis  |  (service)  |  prologis_app.py
 argia-recon-close  |  *-*-01 06:10:00 America/Mexico_City  |  recon_close.py

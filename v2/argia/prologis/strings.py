@@ -73,6 +73,27 @@ def sample(code: str, kwp: float, day: dt.date) -> List[StringView]:
     return out
 
 
+UNUSED_A = 0.5                       # an input that never carried this much in the look-back is not wired
+
+
+def measured(rows) -> List[StringView]:
+    """v427: real input currents. ``rows``: (inverter name, input, the day's mean A, the highest daily mean of the last
+    two weeks). An input is compared with the median of its own inverter; inputs that never carried current are not
+    wired and are left out; a day too dark to judge gives nothing."""
+    by: Dict[str, List] = {}
+    for name, inp, amps, best in rows:
+        if best >= UNUSED_A:
+            by.setdefault(name, []).append((inp, amps))
+    out = []
+    for k, name in enumerate(sorted(by, key=lambda n: (len(n), n)), 1):
+        v = sorted(a for _i, a in by[name])
+        med = (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
+        if med < 1.0 or len(v) < 3:
+            continue
+        out += [StringView(k, i, round(max(0.0, a / med), 3), SL.classify_index(max(0.0, a / med), 60)) for i, a in sorted(by[name])]
+    return out
+
+
 def summary(strings: List[StringView]) -> Dict[int, Dict[str, int]]:
     """{inverter: {class: count}}."""
     out: Dict[int, Dict[str, int]] = {}

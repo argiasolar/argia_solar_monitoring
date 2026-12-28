@@ -89,6 +89,7 @@ NOT_RUNNABLE_HERE = {
     "meter_collect": "calls the Huawei / Growatt APIs for the grid meters (v385)",
     "satellite_check": "calls the satellite irradiance service on the internet",
     "fx_sync": "reads Banxico's web page (v426; run against the test database in tests/portal/test_v426_fx_and_actuals_pg.py)",
+    "prologis_hark": "calls the Hark API (v427; run whole against an invented Hark in tests/unit/test_v427_hark.py)",
     "soiling_check": "reads the Google Sheet",
     "archive_month_pg": "uploads to Google Drive",
     "telemetry_archive": "uploads to Google Drive",

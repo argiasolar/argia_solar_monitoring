@@ -107,6 +107,15 @@ def sample_irradiance(site, day: dt.date) -> Sequence[Tuple[str, float]]:
     return [(h, ghi) for h, _kw, ghi in M._profile(site.code, site.lat, site.lon, site.kwp, day)]
 
 
+def measured_irradiance(site, day: dt.date) -> Sequence[Tuple[str, float]]:
+    """v427: the plant's own sensor (clear sky where it has none)."""
+    return M.provider().irradiance(site, day)
+
+
+def default_irradiance() -> IrrFn:
+    return measured_irradiance if M.real() else sample_irradiance
+
+
 # ------------------------------------------------------------------ the formula (pure)
 @lru_cache(maxsize=50_000)
 def _sample_sunny(code: str, lat: float, lon: float, kwp: float, day: dt.date) -> Tuple[int, ...]:
@@ -390,9 +399,14 @@ def _iv(r) -> Interval:
 
 
 def site_result(c, site, start: dt.datetime, end: dt.datetime, statuses: Sequence[str] = ("accepted",),
-                irr: IrrFn = sample_irradiance, kw_np: Optional[float] = None) -> Result:
+                irr: Optional[IrrFn] = None, kw_np: Optional[float] = None) -> Result:
     """The formula for one site over [start, end) local, counting the
-    exclusions whose status is in ``statuses``."""
+    exclusions whose status is in ``statuses``. On measured data the contract
+    figure exists only once the site has its contract terms (effective date):
+    without them an empty incident register would read as 100 %."""
+    irr = irr or default_irradiance()
+    if M.real() and site.code not in terms(c):
+        return Result(0.0, kw_np if kw_np is not None else site.kwp, 0.0, 0.0, 0.0, {})
     s_u, e_u = to_utc(start), to_utc(end)
     incs = [Inc(r["id"], r["dc_kw"], _iv(r)) for r in c.execute(
         "SELECT * FROM unavail_incidents WHERE site_code=? AND start_utc<? AND (end_utc='' OR end_utc>?)", (site.code, e_u, s_u))]

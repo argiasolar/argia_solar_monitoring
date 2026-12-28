@@ -26,6 +26,21 @@ PR_TARGET = 0.80
 AC_RATIO = 0.83                              # kWac / kWp (SolarEdge Synergy designs)
 CO2_KG_PER_KWH = 0.444                       # CRE/SEMARNAT grid factor used in ARGIA reports
 SAMPLE = "sample"
+MEASURED = "measured"
+_PROVIDER = None                             # argia.prologis.measured.Measured, or None = simulation
+
+
+def set_provider(p) -> None:
+    global _PROVIDER
+    _PROVIDER = p
+
+
+def provider():
+    return _PROVIDER
+
+
+def real() -> bool:
+    return _PROVIDER is not None
 
 
 def _rand(*parts) -> float:
@@ -115,14 +130,29 @@ class DayResult:
     kwh: float
     irr_kwh_m2: float
     expected_kwh: float
-    availability: float
-    pr: Optional[float]
+    availability: Optional[float]
+    pr: Optional[float]                           # None without a usable sun sensor
     event: Optional[Event]
     series: List[Tuple[str, Optional[float]]]     # (HH:MM, kW or None = no data)
+    has_data: bool = True                         # v427: False = the plant sent nothing that day
+    completeness: Optional[float] = None          # share of the sunny readings that arrived; None = count the series
+    limited: bool = False                         # the output was held back (zero export, load tracking)
+    irr_ok: bool = True                           # the sun sensor covers the day and is plausible
+    irr_check: str = ""
+    temp_max: Optional[float] = None
+    soiling: Optional[float] = None
+
+    @property
+    def data_share(self) -> float:
+        if self.completeness is not None:
+            return self.completeness
+        return sum(1 for _, v in self.series if v is not None) / max(1, len(self.series))
 
 
 def day_result(code: str, lat: float, lon: float, kwp: float, day: dt.date,
                upto: Optional[dt.time] = None, index: int = 0, n_sites: int = 1) -> DayResult:
+    if _PROVIDER is not None:
+        return _PROVIDER.day(code, kwp, day)
     prof = _profile(code, lat, lon, kwp, day)
     ev = event_for(code, day, n_sites, index)
     series: List[Tuple[str, Optional[float]]] = []
@@ -155,15 +185,18 @@ def day_result(code: str, lat: float, lon: float, kwp: float, day: dt.date,
 class LiveState:
     code: str
     source: str
-    status: str            # producing | night | inverter_fault | comm_loss | pre_pto
+    status: str            # producing | night | inverter_fault | comm_loss | pre_pto; measured also not_producing | not_connected
     kw_now: Optional[float]
     kwh_today: float
     expected_today: float
     pr_today: Optional[float]
     last_seen: Optional[str]
+    now: Optional[dict] = None       # v427, measured only: weather, sun, inverters down or silent, output limit
 
 
 def live(site, now_local: dt.datetime, index: int = 0, n_sites: int = 1) -> LiveState:
+    if _PROVIDER is not None:
+        return _PROVIDER.live(site, now_local)
     if not site.operating:
         return LiveState(site.code, SAMPLE, "pre_pto", None, 0.0, 0.0, None, None)
     r = day_result(site.code, site.lat, site.lon, site.kwp, now_local.date(),
@@ -185,7 +218,10 @@ def live(site, now_local: dt.datetime, index: int = 0, n_sites: int = 1) -> Live
 
 
 def history(site, end: dt.date, days: int, index: int = 0, n_sites: int = 1) -> List[DayResult]:
-    """Complete days ``end-days+1 .. end`` (no day before the site's PTO quarter)."""
+    """Complete days ``end-days+1 .. end`` (no day before the site's PTO quarter;
+    measured: none before the first measured day)."""
+    if _PROVIDER is not None:
+        return _PROVIDER.history(site.code, site.kwp, end, days)
     out = []
     for i in range(days - 1, -1, -1):
         d = end - dt.timedelta(days=i)
@@ -193,8 +229,44 @@ def history(site, end: dt.date, days: int, index: int = 0, n_sites: int = 1) -> 
     return out
 
 
+PR_COMPLETE = 0.90                    # a day's PR counts with at least this share of the readings
+ZERO_EXPORT = "ZERO EXPORT"
+
+
+def output_limited(site, h: Sequence[DayResult]) -> bool:
+    """The plant makes what the building uses, not what the sun gives: a zero export contract, or a limit measured on
+    half of its days. Its PR says nothing about its health."""
+    if _PROVIDER is None:
+        return False
+    d = [x for x in h if x.has_data]
+    return str(getattr(site, "scheme", "") or "").upper() == ZERO_EXPORT or (bool(d) and sum(x.limited for x in d) * 2 >= len(d))
+
+
+@dataclass
+class Summary:
+    days: int                        # days with data
+    kwh: float
+    irr: float                       # sun of the days that count for the PR
+    pr_kwh: float                    # energy of the same days
+    pr: Optional[float]
+    availability: Optional[float]
+    limited: bool
+
+
+def summarize(site, h: Sequence[DayResult]) -> Summary:
+    """Several days of one plant. A day without data is not a day with zero."""
+    d = [x for x in h if x.has_data]
+    p = [x for x in d if x.irr_ok and x.irr_kwh_m2 > 0 and (x.completeness is None or x.completeness >= PR_COMPLETE)]
+    av = [x.availability for x in d if x.availability is not None]
+    irr, e = sum(x.irr_kwh_m2 for x in p), sum(x.kwh for x in p)
+    return Summary(len(d), sum(x.kwh for x in d), irr, e, e / (site.kwp * irr) if irr and site.kwp else None,
+                   sum(av) / len(av) if av else None, output_limited(site, h))
+
+
 def portfolio_kpis(sites: Sequence, now_local: dt.datetime, days: int = 30) -> Dict[str, float]:
     """Headline tiles: live MW, today MWh, 30-day MWh / PR / availability, CO2."""
+    if _PROVIDER is not None:
+        return selection_kpis(site_stats(sites, now_local, days))
     op = [s for s in sites if s.operating]
     n = len(op)
     lv = [live(s, now_local, i, n) for i, s in enumerate(op)]
@@ -215,13 +287,17 @@ def portfolio_kpis(sites: Sequence, now_local: dt.datetime, days: int = 30) -> D
         "pr_30d": round(e30 / irr_w, 3) if irr_w else 0.0,
         "availability_30d": round(av_w / kwp_op, 4),
         "co2_t_30d": round(e30 * CO2_KG_PER_KWH / 1000, 1),
-        "alerts": sum(x.status in ("inverter_fault", "comm_loss") for x in lv),
+        "alerts": sum(x.status in ALERT_STATUS for x in lv),
+        "reporting": sum(1 for x in lv if x.kw_now is not None), "pr_sites": n if irr_w else 0,
     }
 
 
 def source_for(site) -> str:
-    """'sample' until the site's SolarEdge data is collected (v292: always)."""
-    return SAMPLE
+    """'measured' on an instance with a Hark store, else 'sample'."""
+    return SAMPLE if _PROVIDER is None else MEASURED
+
+
+ALERT_STATUS = ("inverter_fault", "not_producing", "comm_loss")
 
 
 # ------------------------------------------------------------- selection totals (v295)
@@ -237,15 +313,16 @@ def site_stats(sites: Sequence, now_local: dt.datetime, days: int = 30) -> List[
     out = []
     for s in sites:
         row = {"code": s.code, "kwp": s.kwp, "op": bool(s.operating), "kw": 0.0, "kwh": 0.0,
-               "e30": 0.0, "irr_kwp": 0.0, "av": 0.0, "alert": False}
+               "e30": 0.0, "irr_kwp": 0.0, "av": 0.0, "alert": False, "epr": 0.0, "avk": 0.0, "on": False}
         if s.operating:
             i = op.index(s)
             x = live(s, now_local, i, n)
             h = history(s, yday, days, i, n)
-            row.update(kw=x.kw_now or 0.0, kwh=x.kwh_today, e30=sum(d.kwh for d in h),
-                       irr_kwp=sum(d.irr_kwh_m2 for d in h) * s.kwp,
-                       av=sum(d.availability for d in h) / len(h),
-                       alert=x.status in ("inverter_fault", "comm_loss"))
+            m = summarize(s, h)
+            row.update(kw=x.kw_now or 0.0, kwh=x.kwh_today, e30=m.kwh, on=x.kw_now is not None,
+                       irr_kwp=0.0 if m.limited else m.irr * s.kwp, epr=0.0 if m.limited else m.pr_kwh,
+                       av=m.availability or 0.0, avk=0.0 if m.availability is None else s.kwp, pr=m.pr, lim=m.limited, days=m.days,
+                       alert=x.status in ALERT_STATUS)
         out.append(row)
     return out
 
@@ -255,21 +332,26 @@ def selection_kpis(rows: Sequence[Dict]) -> Dict[str, float]:
     kwp_op = sum(r["kwp"] for r in op)
     e30 = sum(r["e30"] for r in op)
     irr = sum(r["irr_kwp"] for r in op)
+    epr = sum(r.get("epr", r["e30"]) for r in op)
+    avk = sum(r.get("avk", r["kwp"]) for r in op)
     return {
         "sites": len(rows), "operating": len(op),
         "kwp": round(sum(r["kwp"] for r in rows), 1), "kwp_operating": round(kwp_op, 1),
         "kw_now": round(sum(r["kw"] for r in op), 1), "kwh_today": round(sum(r["kwh"] for r in op), 1),
-        "mwh_30d": round(e30 / 1000, 2), "pr_30d": round(e30 / irr, 3) if irr else 0.0,
-        "availability_30d": round(sum(r["av"] * r["kwp"] for r in op) / kwp_op, 4) if kwp_op else 0.0,
+        "mwh_30d": round(e30 / 1000, 2), "pr_30d": round(epr / irr, 3) if irr else 0.0,
+        "availability_30d": round(sum(r["av"] * r.get("avk", r["kwp"]) for r in op) / avk, 4) if avk else 0.0,
         "co2_t_30d": round(e30 * CO2_KG_PER_KWH / 1000, 1),
-        "alerts": sum(1 for r in op if r["alert"]),
+        "alerts": sum(1 for r in op if r["alert"]), "reporting": sum(1 for r in op if r.get("on")),
+        "pr_sites": sum(1 for r in op if r["irr_kwp"] > 0),
     }
 
 
 SELECTION_JS = """function plSel(R){var op=R.filter(function(r){return r.op;});
 var s=function(a,f){return a.reduce(function(t,r){return t+(f(r)||0);},0);};
-var kop=s(op,function(r){return r.kwp;}),e=s(op,function(r){return r.e30;}),irr=s(op,function(r){return r.irr_kwp;});
+var kop=s(op,function(r){return r.kwp;}),e=s(op,function(r){return r.e30;}),irr=s(op,function(r){return r.irr_kwp;}),
+ep=s(op,function(r){return r.epr==null?r.e30:r.epr;}),ak=function(r){return r.avk==null?r.kwp:r.avk;},avk=s(op,ak);
 return {sites:R.length,operating:op.length,kwp:s(R,function(r){return r.kwp;}),kwp_operating:kop,
 kw_now:s(op,function(r){return r.kw;}),kwh_today:s(op,function(r){return r.kwh;}),mwh_30d:e/1000,
-pr_30d:irr?e/irr:0,availability_30d:kop?s(op,function(r){return r.av*r.kwp;})/kop:0,
-co2_t_30d:e*%s/1000,alerts:op.filter(function(r){return r.alert;}).length};}""" % CO2_KG_PER_KWH
+pr_30d:irr?ep/irr:0,availability_30d:avk?s(op,function(r){return r.av*ak(r);})/avk:0,
+co2_t_30d:e*%s/1000,alerts:op.filter(function(r){return r.alert;}).length,
+reporting:op.filter(function(r){return r.on;}).length,pr_sites:op.filter(function(r){return r.irr_kwp>0;}).length};}""" % CO2_KG_PER_KWH

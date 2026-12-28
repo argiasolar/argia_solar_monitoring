@@ -52,12 +52,14 @@ def _prologis_store(env):
 class TestPrologisArchive:
     def test_the_documents_stay_out_and_the_rest_is_in(self, tmp_path):
         env, out, _ = T319.backup_env(tmp_path)
-        _prologis_store(env)
+        pl = _prologis_store(env)
+        for f in ("hark.db", "hark.db-wal"):                      # v427: read again from Hark, never half-copied
+            (pl / f).write_bytes(b"x")
         r = T319.run_backup(env)
         assert r.returncode == 0, r.stdout + r.stderr
         names = tarfile.open(out / "prologis_latest.tar.gz").getnames()
         assert "./lighting/lighting.json" in names and "./registry.json" in names and "prologis.db" in names
-        assert not [n for n in names if "lighting/docs" in n]
+        assert not [n for n in names if "lighting/docs" in n or "hark" in n]
 
     def test_file_changed_as_we_read_it_is_not_a_failure(self, tmp_path):
         env, out, _ = T319.backup_env(tmp_path)

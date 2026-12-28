@@ -1,0 +1,8 @@
+[Unit]
+Description=Read the Prologis plants from Hark every 20 minutes (v427)
+[Timer]
+OnCalendar=*:06/20
+RandomizedDelaySec=15
+Persistent=true
+[Install]
+WantedBy=timers.target

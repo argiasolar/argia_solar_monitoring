@@ -1,0 +1,19 @@
+[Unit]
+# v427: the Prologis plants from Hark (SolarEdge ONE Enterprise), read-only at
+# Hark: the new readings of every inverter, sun sensor, weather station and
+# solar meter since the last run. Skips (exit 0) while the encrypted volume is
+# locked; a second run at the same time leaves at once.
+Description=ARGIA for Prologis: read the plants from Hark (v427)
+Wants=network-online.target
+After=network-online.target argia-prologis.service
+[Service]
+Type=oneshot
+WorkingDirectory=/root/argia_v2/v2
+Environment=HOME=/root
+Environment=ARGIA_PL_REGISTRY=/opt/argia/prologis/registry.json
+Environment=ARGIA_PL_HARK=/opt/argia/prologis/hark.db
+EnvironmentFile=/root/.argia_hark_env
+UMask=0077
+Nice=5
+TimeoutStartSec=1100
+ExecStart=/usr/bin/python3 /root/argia_v2/v2/scripts/prologis_hark.py --refresh

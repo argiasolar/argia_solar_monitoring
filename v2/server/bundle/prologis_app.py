@@ -56,6 +56,7 @@ logo) lives only under /opt/argia/prologis on the server.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import datetime as dt
 import hashlib
 import hmac
@@ -66,6 +67,7 @@ import json
 import mimetypes
 import os
 import re
+import sqlite3
 import unicodedata
 import sys
 import time
@@ -92,6 +94,7 @@ from argia.prologis import availability as AV             # noqa: E402
 from argia.prologis import catalog as CAT                 # noqa: E402
 from argia.prologis import handover as HO                # noqa: E402
 from argia.prologis import metering as M                  # noqa: E402
+from argia.prologis import measured as MS                 # noqa: E402  (v427)
 from argia.prologis import monthly as MR                  # noqa: E402
 from argia.prologis import registry as R                  # noqa: E402
 from argia.prologis import scan as SC                     # noqa: E402
@@ -222,6 +225,35 @@ def _close(_exc):
         c.close()
 
 
+# v427: the measured plants (Hark). An instance with this file shows only measured data; without it (Irritec, MRP)
+# the monitoring stays the simulation, marked DEMO.
+HARK_DB = os.environ.get("ARGIA_PL_HARK", os.path.join(DATA_DIR, "hark.db"))
+
+
+def metering_source() -> None:
+    M.set_provider(MS.provider(HARK_DB))
+
+
+def argia_user() -> bool:
+    """ARGIA's own people: they see faults, inverters and Hark's alarms; Prologis sees the high-level picture."""
+    return bool(g.get("user")) and S.can(g.user["role"], "alarms_work")
+
+
+VIEW_STATUS = {"inverter_fault": "review", "not_producing": "review", "comm_loss": "no_data"}
+
+
+def view_state(x: M.LiveState) -> M.LiveState:
+    """What this reader sees (Tomasz, 28 Dec 2026: no fault details for the Prologis team, ARGIA O&M handles them)."""
+    if M.real() and not argia_user() and x.status in VIEW_STATUS:
+        return dataclasses.replace(x, status=VIEW_STATUS[x.status])
+    return x
+
+
+def argia_only() -> None:
+    if M.real() and not argia_user():
+        abort(403)
+
+
 def reg() -> R.Registry:
     """The site registry with the pins placed by hand in the portal (v369)."""
     rg = R.load()
@@ -274,6 +306,7 @@ def mfa_off(today: Optional[dt.date] = None, until: Optional[str] = None) -> boo
 
 @app.before_request
 def _guard():
+    metering_source()
     g.user = None
     if request.endpoint in PUBLIC or request.endpoint is None:
         return None
@@ -332,6 +365,8 @@ def page(title: str, body: str, on: str = "", sample: bool = False, wide: bool =
            ("/maintenance/", tt("Maintenance", "Mantenimiento"), "maint"), ("/shop/", tt("Services", "Servicios"), "shop"), ("/assets/", tt("Assets", "Activos"), "assets"),
            ("/alarms/", tt("Alarms", "Alarmas"), "alarms"), ("/reports/", tt("Reports", "Reportes"), "reports"),
            ("/projects/", tt("Projects", "Proyectos"), "projects"), ("/docs/", tt("Documents", "Documentos"), "docs")]
+    if M.real() and not argia_user():                    # v427: alarms and faults are ARGIA's work
+        nav = [x for x in nav if x[2] != "alarms"]
     if prog_on():                                       # v412: only where the server has the program loaded
         nav.insert(3, ("/program/", tt("Program", "Programa"), "program"))
     if lighting_ds() is not None:                       # v345: only where the server has the LED programme data
@@ -350,7 +385,7 @@ def page(title: str, body: str, on: str = "", sample: bool = False, wide: bool =
            f'<a href="/security/" class="{"on" if on == "security" else ""}">{tt("Security", "Seguridad")}</a>'
            f'<a href="/logout">{tt("Sign out", "Salir")}</a></div></details></div>')
     banner = (f'<div class="sample">{tt("DEMO - SAMPLE DATA, not actual plant data: power, energy, yield, PR, availability and alarms are simulated until Prologis grants ARGIA access to the SolarEdge / Hark accounts. Sites, sizes and locations are real.", "DEMO - DATOS DE MUESTRA, no son datos reales de las plantas: potencia, energía, rendimiento, PR, disponibilidad y alarmas son simulados hasta que Prologis otorgue a ARGIA acceso a SolarEdge / Hark. Sitios, tamaños y ubicaciones son reales.")}</div>'
-              if sample else "")
+              if sample and not M.real() else "")
     pl = _logo()
     html_ = f"""<!doctype html><html lang="{tt.lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
@@ -614,8 +649,8 @@ def logout():
 # ------------------------------------------------------------------ data helpers
 def live_all(rg: R.Registry, now: dt.datetime) -> Dict[str, M.LiveState]:
     op = rg.operating
-    return {s.code: M.live(s, now, i, len(op)) for i, s in enumerate(op)} | \
-        {s.code: M.live(s, now) for s in rg.sites if not s.operating}
+    return {s.code: view_state(M.live(s, now, i, len(op))) for i, s in enumerate(op)} | \
+        {s.code: view_state(M.live(s, now)) for s in rg.sites if not s.operating}
 
 
 def open_tickets(c) -> List:
@@ -650,7 +685,8 @@ def mx_time(ts_utc: str) -> str:
     return (dt.datetime.fromisoformat(ts_utc) + M.MX_OFFSET).strftime("%d %b %Y %H:%M")
 
 
-MAP_COL = {"producing": UI.LIME, "night": "#7f8c8a", "inverter_fault": UI.RED, "comm_loss": UI.AMBER, "pre_pto": UI.SKY}
+MAP_COL = {"producing": UI.LIME, "night": "#7f8c8a", "inverter_fault": UI.RED, "comm_loss": UI.AMBER, "pre_pto": UI.SKY,
+           "not_producing": UI.RED, "review": UI.AMBER, "no_data": "#b9c2c0", "not_connected": "#b9c2c0"}
 
 
 def site_photo(code: str) -> Optional[str]:
@@ -764,10 +800,16 @@ def map_block(rg: R.Registry, lv: Dict[str, M.LiveState], h_cls: str = "", proje
                      f'<span style="display:inline-block;width:220px;height:10px;border-radius:5px;background:linear-gradient(90deg,{grad})"></span>'
                      f'<span class="muted">{UI.num(hi, 0)} {UI.e(pv["unit"])}</span>'
                      f'<span class="muted">{UI.e(tt(pv["note_en"], pv["note_es"]))} · {tt("switch it on or off with the layer button on the map", "actívela o desactívela con el botón de capas del mapa")}</span></div>')
-    status = (f'<div class="legend small" style="margin-top:8px"><span><i style="background:{UI.LIME}"></i>{tt("Producing", "Produciendo")}</span>'
-              f'<span><i style="background:{UI.RED}"></i>{tt("Inverter fault", "Falla de inversor")}</span><span><i style="background:{UI.AMBER}"></i>{tt("Communication loss", "Sin comunicación")}</span>'
-              f'<span><i style="background:#7f8c8a"></i>{tt("Night", "Noche")}</span><span><i style="background:{UI.SKY}"></i>{tt("Before PTO", "Antes de PTO")}</span>'
-              + (f'<span><i style="background:{UI.DEEP}"></i>{tt("EPC project", "Proyecto EPC")}</span>' if projects else "") + "</div>" + pv_legend)
+    dot = lambda col, txt: f'<span><i style="background:{col}"></i>{txt}</span>'      # noqa: E731
+    if M.real():
+        dots = [(UI.LIME, tt("Producing", "Produciendo"))]
+        dots += ([(UI.RED, tt("Inverter fault or not producing", "Falla de inversor o sin producir")), (UI.AMBER, tt("Communication loss", "Sin comunicación")),
+                  ("#b9c2c0", tt("Not connected yet", "Aún sin conexión"))] if argia_user()
+                 else [(UI.AMBER, tt("ARGIA is checking", "ARGIA revisando")), ("#b9c2c0", tt("No data", "Sin datos"))])
+    else:
+        dots = [(UI.LIME, tt("Producing", "Produciendo")), (UI.RED, tt("Inverter fault", "Falla de inversor")), (UI.AMBER, tt("Communication loss", "Sin comunicación"))]
+    dots += [("#7f8c8a", tt("Night", "Noche")), (UI.SKY, tt("Before PTO", "Antes de PTO"))] + ([(UI.DEEP, tt("EPC project", "Proyecto EPC"))] if projects else [])
+    status = '<div class="legend small" style="margin-top:8px">' + "".join(dot(*x) for x in dots) + "</div>" + pv_legend
     js_sel = ""
     if sel:
         js_sel = """var KEY='pl_map_hide_v1',HID={};try{var s=localStorage.getItem(KEY);HID=s?JSON.parse(s)||{}:{};}catch(e){HID={};}
@@ -797,7 +839,9 @@ P.forEach(function(p){if(p.g===g.dataset.g)apply(p.code,!g.checked);});refresh()
                      "tk": tt("Open tickets", "Tickets abiertos"), "open": tt("Open the site", "Abrir el sitio"),
                      "approx": tt("approximate location", "ubicación aproximada"),
                      "st": {"producing": tt("producing", "produciendo"), "night": tt("night", "noche"),
-                            "inverter_fault": tt("inverter fault", "falla de inversor"), "comm_loss": tt("communication loss", "sin comunicación")}},
+                            "inverter_fault": tt("inverter fault", "falla de inversor"), "comm_loss": tt("communication loss", "sin comunicación"),
+                            "not_producing": tt("not producing", "sin producir"), "review": tt("ARGIA is checking", "ARGIA revisando"),
+                            "no_data": tt("no data", "sin datos"), "not_connected": tt("not connected yet", "aún sin conexión")}},
                     ensure_ascii=False)
     return f"""<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>.leaflet-control-layers label{{display:flex;align-items:center;gap:6px;margin:2px 0;font-weight:500;font-size:12.5px;color:#1d2a35}}.leaflet-control-layers input{{width:auto;margin:0;padding:0;height:auto}}.leaflet-control-layers-separator{{margin:5px 0}}
@@ -814,7 +858,7 @@ function n0(v,d){{return Number(v).toLocaleString('en-US',{{minimumFractionDigit
 function esc(s){{return String(s).replace(/[&<>"]/g,function(c){{return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];}});}}
 function pop(p){{var r=function(k,v){{return '<tr><td>'+k+'</td><td class="n"><b>'+v+'</b></td></tr>';}},t='';
  if(p.kw!=null){{t+=r(LB.now,n0(p.kw)+' kW')+r(LB.today,n0(p.kwh)+' kWh');}}
- if(p.x){{t+=r(LB.e30,n0(p.x.e30/1000,1)+' MWh')+r(LB.pr,(p.x.pr*100).toFixed(1)+' %')+r(LB.av,(p.x.av*100).toFixed(2)+' %')+r(LB.tk,p.x.tk);}}
+ if(p.x){{t+=r(LB.e30,n0(p.x.e30/1000,1)+' MWh')+(p.x.pr==null?'':r(LB.pr,(p.x.pr*100).toFixed(1)+' %'))+(p.x.av==null?'':r(LB.av,(p.x.av*100).toFixed(2)+' %'))+r(LB.tk,p.x.tk);}}
  return '<div class="mpop">'+(p.ph?'<img class="ph" src="'+p.ph+'" alt="">':'')+'<b>'+esc(p.name)+'</b><div class="small muted">'+esc(p.code)+' · '+n0(p.kwp)+' kWp · '+esc(LB.st[p.st]||p.st.replace('_',' '))+'</div>'
   +(t?'<table>'+t+'</table>':'')+(p.approx?'<div class="small muted"><i>'+LB.approx+'</i></div>':'')+'<a href="'+p.url+'">'+LB.open+' ›</a></div>';}}
 P.forEach(function(p){{var r=Math.max(7,Math.min(16,Math.sqrt(p.kwp||100)/2.2));
@@ -835,6 +879,139 @@ def greeting(hour: int, tt) -> str:
     return tt("Good evening", "Buenas noches")
 
 
+# ------------------------------------------------------------------ v427: measured plants (weather, state, inverters)
+WEATHER_FRESH_S = 3 * 3600
+
+
+def weather_by_market(rg: R.Registry, lv: Dict[str, M.LiveState], now: dt.datetime) -> List[Dict]:
+    """One line per city: the average of its plants' weather stations and sun sensors."""
+    ts = (now - M.MX_OFFSET).replace(tzinfo=dt.timezone.utc).timestamp()
+    by: Dict[str, Dict[str, List[float]]] = {}
+    for s in rg.operating:
+        n = lv[s.code].now
+        if not n:
+            continue
+        b = by.setdefault((s.market or s.city or "-").title(), {"temp": [], "humidity": [], "wind": [], "sun": [], "sun_now": [], "n": []})
+        if n["weather_ts"] and ts - n["weather_ts"] <= WEATHER_FRESH_S:
+            for k in ("temp", "humidity", "wind"):
+                if n[k] is not None:
+                    b[k].append(n[k])
+            b["n"].append(1)
+        if n["sun_today"]:
+            b["sun"].append(n["sun_today"])
+        if n["irr"] is not None and n["age_min"] is not None and n["age_min"] <= 60:
+            b["sun_now"].append(n["irr"])
+    av = lambda v: sum(v) / len(v) if v else None                      # noqa: E731
+    return [{"market": m, "stations": len(b["n"]), **{k: av(b[k]) for k in ("temp", "humidity", "wind", "sun", "sun_now")}}
+            for m, b in sorted(by.items()) if any(b[k] for k in ("temp", "sun", "sun_now"))]
+
+
+def weather_card(rg, lv, now, tt) -> str:
+    rows = "".join(f'<tr><td><b>{UI.e(w["market"])}</b></td><td class="n">{UI.num(w["temp"], 0)} °C</td><td class="n">{UI.num(w["sun_now"], 0)}</td>'
+                   f'<td class="n">{UI.num(w["sun"], 1)}</td><td class="n">{UI.num(w["wind"], 1)}</td><td class="n">{UI.num(w["humidity"], 0)}%</td></tr>'
+                   for w in weather_by_market(rg, lv, now)) or f'<tr><td class="muted" colspan="6">{tt("No weather reading in the last 3 hours.", "Sin lectura del clima en las últimas 3 horas.")}</td></tr>'
+    return (f'<div class="card" style="overflow-x:auto"><h2>{tt("Weather at the plants", "Clima en las plantas")}<span class="r muted">{tt("measured on the roofs", "medido en los techos")}</span></h2>'
+            f'<table class="t"><tr><th></th><th class="n">{tt("Air", "Aire")}</th><th class="n">{tt("Sun now", "Sol ahora")} W/m²</th><th class="n">{tt("Sun today", "Sol hoy")} kWh/m²</th>'
+            f'<th class="n">{tt("Wind", "Viento")} m/s</th><th class="n">{tt("Humidity", "Humedad")}</th></tr>{rows}</table></div>')
+
+
+def state_counts(rg, lv) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for s in rg.operating:
+        out[lv[s.code].status] = out.get(lv[s.code].status, 0) + 1
+    return out
+
+
+def state_card(rg, lv, tt) -> str:
+    n = state_counts(rg, lv)
+    order = [k for k in ("producing", "night", "review", "no_data", "inverter_fault", "not_producing", "comm_loss", "not_connected") if n.get(k)]
+    rows = "".join(f'<tr><td>{UI.status_pill(k, tt)}</td><td class="n"><b>{n[k]}</b></td></tr>' for k in order)
+    pre = sum(1 for s in rg.sites if not s.operating)
+    rows += f'<tr><td>{UI.status_pill("pre_pto", tt)}</td><td class="n"><b>{pre}</b></td></tr>' if pre else ""
+    return (f'<div class="card"><h2>{tt("The plants now", "Las plantas ahora")}<span class="r"><a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2>'
+            f'<table class="t">{rows}</table></div>')
+
+
+LIMIT_TIP = ("The plant only makes what the building uses (zero export or load tracking), so the performance ratio does not show its health.",
+             "La planta solo produce lo que consume el edificio (cero exportación o seguimiento de carga), así que el performance ratio no muestra su salud.")
+
+
+def pr_cell(m: M.Summary, tt) -> str:
+    """The 30-day PR, or why there is none."""
+    if not M.real():
+        return f"{m.pr * 100:.1f}%"
+    if m.limited:
+        tip = tt(*LIMIT_TIP) + (f' PR {m.pr * 100:.0f}%' if argia_user() and m.pr is not None else "")
+        return f'<span class="small muted" title="{UI.e(tip)}">{tt("limited output", "salida limitada")}</span>'
+    if m.pr is None:
+        return f'<span class="small muted" title="{UI.e(tt("No usable sun sensor or not enough data.", "Sin sensor de sol utilizable o sin datos suficientes."))}">-</span>'
+    return f"{m.pr * 100:.1f}%"
+
+
+def source_note(tt) -> str:
+    """Where the numbers come from and how fresh they are."""
+    if not M.real():
+        return ""
+    st = M.provider().status()
+    ts = int(st.get("refresh_ts") or st.get("derived_ts") or 0)
+    when = (dt.datetime.fromtimestamp(ts, dt.timezone.utc) + M.MX_OFFSET).strftime("%d %b %H:%M") if ts else "-"
+    first = st.get("first_day") or ""
+    since = f' · {tt("data since", "datos desde")} {dt.date.fromisoformat(first):%d %b %Y}' if first else ""
+    return (f'<p class="small muted" style="margin:10px 0 0">{tt("Measured data from the plants, read every 20 minutes. Last read", "Datos medidos de las plantas, leídos cada 20 minutos. Última lectura")} {when}{since}. '
+            f'{tt("Expected energy = measured sun x plant size x 80 %, until the design of each plant is loaded.", "Energía esperada = sol medido x tamaño de la planta x 80 %, hasta cargar el diseño de cada planta.")}</p>')
+
+
+def site_weather(x: M.LiveState, now: dt.datetime, tt) -> str:
+    n = x.now
+    if not n:
+        return ""
+    ts = (now - M.MX_OFFSET).replace(tzinfo=dt.timezone.utc).timestamp()
+    bits = []
+    if n["weather_ts"] and ts - n["weather_ts"] <= WEATHER_FRESH_S:
+        bits += [f'{UI.num(n["temp"], 0)} °C'] if n["temp"] is not None else []
+        bits += [f'{tt("wind", "viento")} {UI.num(n["wind"], 1)} m/s'] if n["wind"] is not None else []
+        bits += [f'{tt("humidity", "humedad")} {UI.num(n["humidity"], 0)}%'] if n["humidity"] is not None else []
+        bits += [tt("rain", "lluvia")] if (n["rain"] or 0) > 0 else []
+    if n["irr"] is not None and x.kw_now is not None:
+        bits.append(f'{tt("sun", "sol")} {UI.num(n["irr"], 0)} W/m²')
+    if n["sun_today"]:
+        bits.append(f'{UI.num(n["sun_today"], 1)} kWh/m² {tt("today", "hoy")}')
+    return f'<p class="small" style="margin-top:6px"><b>{tt("Weather", "Clima")}</b>: {" · ".join(bits)}</p>' if bits else ""
+
+
+def inverter_card(s, x: M.LiveState, now: dt.datetime, tt) -> str:
+    """ARGIA only: each inverter today and yesterday, and since when it is at zero or silent."""
+    if not M.real() or not argia_user() or not x.now:
+        return ""
+    y = {i["n"]: i for i in M.provider().inverters(s.code, now.date() - dt.timedelta(days=1))}
+    down = {d["n"]: d["since"] for d in x.now["down"]}
+    held = {d["n"] for d in x.now["down"] if d.get("held")}
+    silent = {d["n"]: d["since"] for d in x.now["silent"]}
+    rows = ""
+    for i in M.provider().inverters(s.code, now.date()):
+        nm = i["n"]
+        if nm in silent or x.status == "comm_loss":
+            t0 = silent.get(nm) or x.now["last_ts"]
+            when = f'{(dt.datetime.fromtimestamp(t0, dt.timezone.utc) + M.MX_OFFSET):%d %b %Y %H:%M}' if t0 else tt("more than 8 months", "hace más de 8 meses")
+            st = f'<span class="pill s-warn">{tt("No data since", "Sin datos desde")} {when}</span>'
+        elif nm in down:
+            st = (f'<span class="pill s-bad">{tt("At zero since", "En cero desde")} {down[nm]}</span>'
+                  + (f' <span class="small">{tt("held at 0 % by its output limit: check the export control, not the inverter", "detenido en 0 % por su límite de salida: revisar el control de exportación, no el inversor")}</span>' if nm in held else ""))
+        else:
+            st = '<span class="pill s-ok">ok</span>'
+        rows += f'<tr><td><b>{UI.e(nm)}</b></td><td>{st}</td><td class="n">{UI.num(i["kwh"], 1)}</td><td class="n">{UI.num((y.get(nm) or {}).get("kwh"), 1)}</td></tr>'
+    chips = ""
+    if x.now["limit_pct"] is not None and x.now["limit_pct"] < 99.5:
+        chips += f' <span class="pill s-info">{tt("output limit now", "límite de salida ahora")} {x.now["limit_pct"]:.0f}%</span>'
+    if x.now["soiling"] is not None:
+        chips += f' <span class="pill s-info">{tt("soiling sensor", "sensor de suciedad")} {x.now["soiling"]:.1f}%</span>'
+    al = "".join(f'<li>{UI.e(a["device"])}: {UI.e(a["rule"])} <span class="small muted">{UI.e(a["severity"])} · {tt("open since", "abierta desde")} {mx_time(a["opened_utc"])}</span></li>'
+                 for a in M.provider().hark_alarms() if a["code"] == s.code)
+    return (f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Inverters", "Inversores")} <span class="pill s-off">{tt("ARGIA only", "solo ARGIA")}</span>{chips}</h2>'
+            f'<table class="t"><tr><th>{tt("Inverter", "Inversor")}</th><th></th><th class="n">kWh {tt("today", "hoy")}</th><th class="n">kWh {tt("yesterday", "ayer")}</th></tr>{rows}</table>'
+            + (f'<h2 style="margin-top:14px">{tt("Open alarms in Hark", "Alarmas abiertas en Hark")}</h2><ul class="small">{al}</ul>' if al else "") + "</div>")
+
+
 # ------------------------------------------------------------------ pages
 @app.get("/")
 def home():
@@ -846,7 +1023,7 @@ def home():
     c = db()
     tks = open_tickets(c)
     nowu = utc_now()
-    alerts = [(s, lv[s.code]) for s in rg.operating if lv[s.code].status in ("inverter_fault", "comm_loss")]
+    alerts = [(s, lv[s.code]) for s in rg.operating if lv[s.code].status in M.ALERT_STATUS]
     al = "".join(f'<tr><td><a href="/sites/{s.code}/"><b>{UI.e(s.name)}</b></a><div class="small muted">{s.code}</div></td>'
                  f'<td>{UI.status_pill(x.status, tt)}</td><td class="n">{UI.num(x.kw_now)} kW</td>'
                  f'<td><a class="btn sm" href="/tickets/new?site={s.code}&kind={x.status}">{tt("Open ticket", "Abrir ticket")}</a></td></tr>'
@@ -861,14 +1038,32 @@ def home():
     # the portfolio's today curve
     agg: Dict[str, float] = {}
     exp: Dict[str, float] = {}
-    for i, s in enumerate(rg.operating):
+    for i, s in enumerate([] if M.real() else rg.operating):
         r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(rg.operating))
         for hhmm, v in r.series:
             agg[hhmm] = agg.get(hhmm, 0.0) + (v or 0.0)
         full = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), index=i, n_sites=len(rg.operating))
         for (hhmm, _kw), (_h2, _v, ghi) in zip(full.series, M._profile(s.code, s.lat, s.lon, s.kwp, now.date())):
             exp[hhmm] = exp.get(hhmm, 0.0) + s.kwp * M.PR_TARGET * (M.clear_sky_ghi(M.sun_elevation(s.lat, s.lon, dt.datetime.combine(now.date(), dt.time(int(hhmm[:2]), int(hhmm[3:]))))) / 1000) * 0.92
-    curve = UI.area_chart(sorted(agg.items()), sorted(exp.items())[::3], unit="kW")
+    curve = UI.area_chart(M.provider().portfolio_series([s.code for s in rg.operating], now.date()) if M.real() else sorted(agg.items()),
+                          sorted(exp.items())[::3], unit="kW")
+    real, mine = M.real(), argia_user()
+    first = M.provider().status()["first_day"] if real else ""
+    al_txt = f'{k["alerts"]} {tt("live alerts", "alertas en vivo")} · ' if mine or not real else ""
+    kpi_d = {"kw": (f'{k["reporting"]} {tt("of", "de")} {k["operating"]} {tt("plants sending data", "plantas enviando datos")}' if real
+                    else f'{tt("of", "de")} {UI.num(k["kwp_operating"] / 1000, 2)} MWp'),
+             "e30": tt("Last 30 days", "Últimos 30 días") if not first or (now.date() - dt.date.fromisoformat(first)).days >= 30
+                    else f'{tt("Since", "Desde")} {dt.date.fromisoformat(first):%d %b}',
+             "av": tt("inverters producing when the sun shines", "inversores produciendo cuando hay sol") if real else tt("MSA method, >150 W/m²", "Método MSA, >150 W/m²"),
+             "pr": (f'{k["pr_sites"]} {tt("plants with a sun sensor and no output limit", "plantas con sensor de sol y sin límite de salida")}' if real else tt("30-day, weighted", "30 días, ponderado"))}
+    alerts_card = f"""<div class="card"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div>"""
+    if real:
+        second = (f'<div class="grid g2"><div class="card"><h2>{tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{curve}{source_note(tt)}</div>'
+                  + state_card(rg, lv, tt) + "</div>"
+                  + (f'<div class="grid g2">{weather_card(rg, lv, now, tt)}{alerts_card}</div>' if mine else f'<div style="margin-top:16px">{weather_card(rg, lv, now, tt)}</div>'))
+    else:
+        second = f"""<div class="grid g2"><div class="card"><h2>{tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
+{alerts_card}</div>"""
     projs = ""
     st_map = S.project_state(c)
     for p in rg.projects[:6]:
@@ -887,14 +1082,13 @@ def home():
     body = f"""<div class="hero"><div class="glow"></div><div class="k">{UI.e(rg.portfolio.get("market", "Mexico City"))} · {tt("Rooftop solar portfolio", "Portafolio solar en techos")}</div>
 <h1>{greeting(now.hour, tt)}{", " + UI.e((g.user or {}).get("name", "").split(" ")[0]) if (g.user or {}).get("name") else ""}.</h1>
 <div class="sub">{demo_tag(tt)} <span class="live-dot"></span>{tt("Live", "En vivo")} · {now.strftime("%d %b %Y %H:%M")} · {k["operating"]} {tt("operating sites", "sitios operando")} · {UI.num(k["kwp"] / 1000, 2)} MWp {tt("under ARGIA care", "a cargo de ARGIA")}</div>
-<div class="kpis"><div class="kpi"><div class="l">{tt("Power now", "Potencia ahora")}</div><div class="v" id="kw">{UI.num(k["kw_now"] / 1000, 2)}<small>MW</small></div><div class="d">{tt("of", "de")} {UI.num(k["kwp_operating"] / 1000, 2)} MWp</div></div>
+<div class="kpis"><div class="kpi"><div class="l">{tt("Power now", "Potencia ahora")}</div><div class="v" id="kw">{UI.num(k["kw_now"] / 1000, 2)}<small>MW</small></div><div class="d">{kpi_d["kw"]}</div></div>
 <div class="kpi"><div class="l">{tt("Energy today", "Energía hoy")}</div><div class="v" id="kwh">{UI.num(k["kwh_today"] / 1000, 2)}<small>MWh</small></div><div class="d">{tt("so far", "hasta ahora")}</div></div>
-<div class="kpi"><div class="l">{tt("Last 30 days", "Últimos 30 días")}</div><div class="v">{UI.num(k["mwh_30d"], 0)}<small>MWh</small></div><div class="d">{UI.num(k["co2_t_30d"], 0)} t CO₂ {tt("avoided", "evitadas")}</div></div>
-<div class="kpi"><div class="l">{tt("Availability 30 d", "Disponibilidad 30 d")}</div><div class="v">{k["availability_30d"] * 100:.2f}<small>%</small></div><div class="d">{tt("MSA method, >150 W/m²", "Método MSA, >150 W/m²")}</div></div>
-<div class="kpi"><div class="l">{tt("Performance ratio", "Performance ratio")}</div><div class="v">{k["pr_30d"] * 100:.1f}<small>%</small></div><div class="d">{tt("30-day, weighted", "30 días, ponderado")}</div></div>
-<div class="kpi"><div class="l">{tt("Open tickets", "Tickets abiertos")}</div><div class="v">{len(tks)}</div><div class="d">{k["alerts"]} {tt("live alerts", "alertas en vivo")} · {len(S.open_orders(c))} {tt("service orders", "órdenes de servicio")}</div></div></div></div>
-<div class="grid g2"><div class="card"><h2>{tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
-<div class="card"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div></div>
+<div class="kpi"><div class="l">{kpi_d["e30"]}</div><div class="v">{UI.num(k["mwh_30d"], 0)}<small>MWh</small></div><div class="d">{UI.num(k["co2_t_30d"], 0)} t CO₂ {tt("avoided", "evitadas")}</div></div>
+<div class="kpi"><div class="l">{tt("Availability 30 d", "Disponibilidad 30 d")}</div><div class="v">{k["availability_30d"] * 100:.2f}<small>%</small></div><div class="d">{kpi_d["av"]}</div></div>
+<div class="kpi"><div class="l">{tt("Performance ratio", "Performance ratio")}</div><div class="v">{k["pr_30d"] * 100:.1f}<small>%</small></div><div class="d">{kpi_d["pr"]}</div></div>
+<div class="kpi"><div class="l">{tt("Open tickets", "Tickets abiertos")}</div><div class="v">{len(tks)}</div><div class="d">{al_txt}{len(S.open_orders(c))} {tt("service orders", "órdenes de servicio")}</div></div></div></div>
+{second}
 <div class="grid g2"><div class="card"><h2>{tt("Where your energy is made", "Dónde se produce su energía")}<span class="r"><a href="/map/">{tt("Full map", "Mapa completo")} ›</a></span></h2>{map_block(rg, lv, "mini-map", projects=False)}</div>
 <div><div class="card"><h2>{tt("Open tickets", "Tickets abiertos")}<span class="r"><a href="/tickets/">{tt("All", "Todos")} ›</a></span></h2><table class="t">{trows}</table></div>
 <div class="card" style="margin-top:16px"><h2>{tt("Construction pipeline", "Avance de construcción")}<span class="r"><a href="/projects/">{tt("Projects", "Proyectos")} ›</a></span></h2>{projs or tt("No projects.", "Sin proyectos.")}</div></div></div>
@@ -922,6 +1116,9 @@ def map_page():
         r["tk"] = tk.get(r["code"], 0)
     k = M.selection_kpis(rows)
     n_tk = sum(r["tk"] for r in rows)
+    if M.real() and not argia_user():                    # v427: no fault counters for Prologis
+        for r in rows:
+            r["alert"] = False
     of, op_txt, sites_txt, avoided, alerts_txt = (tt("of", "de"), tt("operating", "en operación"), tt("of", "de"),
                                                    tt("avoided", "evitadas"), tt("live alerts", "alertas en vivo"))
     tiles = ('<div class="hero tiles"><div class="kpis">'
@@ -933,9 +1130,9 @@ def map_page():
              + _sel_tile("st_e30", tt("Last 30 days", "Últimos 30 días"), UI.num(k["mwh_30d"], 0), "MWh", f'{UI.num(k["co2_t_30d"], 0)} t CO₂ {avoided}')
              + _sel_tile("st_av", tt("Availability 30 d", "Disponibilidad 30 d"), f'{k["availability_30d"] * 100:.2f}', "%", tt("kWp-weighted", "ponderada por kWp"))
              + _sel_tile("st_pr", tt("Performance ratio", "Performance ratio"), f'{k["pr_30d"] * 100:.1f}', "%", tt("30-day, weighted", "30 días, ponderado"))
-             + _sel_tile("st_tk", tt("Open tickets", "Tickets abiertos"), str(n_tk), "", f'{k["alerts"]} {alerts_txt}')
+             + _sel_tile("st_tk", tt("Open tickets", "Tickets abiertos"), str(n_tk), "", f'{sum(1 for r in rows if r["op"] and r["alert"])} {alerts_txt}' if not M.real() or argia_user() else "")
              + "</div></div>")
-    labels = json.dumps({"of": sites_txt, "total": len(rg.sites), "op": f"MWp {op_txt}", "co2": f"t CO₂ {avoided}", "alerts": alerts_txt})
+    labels = json.dumps({"of": sites_txt, "total": len(rg.sites), "op": f"MWp {op_txt}", "co2": f"t CO₂ {avoided}", "alerts": alerts_txt if not M.real() or argia_user() else ""})
     script = f"""<script>{M.SELECTION_JS}
 (function(){{var R={json.dumps(rows)},LB={labels};
 function f(v,d){{return v.toLocaleString('en-US',{{minimumFractionDigits:d,maximumFractionDigits:d}});}}
@@ -946,11 +1143,12 @@ set('st_n',k.sites);set('st_n_d',LB.of+' '+LB.total+' · '+f(k.kwp/1000,2)+' MWp
 set('st_kw',f(k.kw_now/1000,2));set('st_kw_d',LB.of+' '+f(k.kwp_operating/1000,2)+' '+LB.op);
 set('st_kwh',f(k.kwh_today/1000,2));set('st_e30',f(k.mwh_30d,0));set('st_e30_d',f(k.co2_t_30d,0)+' '+LB.co2);
 set('st_av',k.operating?f(k.availability_30d*100,2):'-');set('st_pr',k.operating?f(k.pr_30d*100,1):'-');
-set('st_tk',tkn);set('st_tk_d',k.alerts+' '+LB.alerts);}};}})();</script>"""
+set('st_tk',tkn);if(LB.alerts)set('st_tk_d',k.alerts+' '+LB.alerts);}};}})();</script>"""
     body = (f'<div class="kick">{tt("Portfolio map", "Mapa del portafolio")}</div><h1 class="pt">{len(rg.sites)} {tt("rooftops", "techos")} · {UI.num(rg.kwp_total / 1000, 2)} MWp</h1>'
             f'<p class="muted small">{tt("Locations are approximate (industrial park level) until exact coordinates are captured at onboarding.", "Ubicaciones aproximadas (a nivel parque industrial) hasta registrar coordenadas exactas en el onboarding.")}</p>'
             + tiles + script + '<div style="margin-top:14px">' + map_block(rg, lv, mode="select", extra={
-                r["code"]: {"e30": r["e30"], "pr": (r["e30"] / r["irr_kwp"]) if r["irr_kwp"] else 0.0, "av": r["av"], "tk": r["tk"]}
+                r["code"]: {"e30": r["e30"], "pr": (r["epr"] / r["irr_kwp"]) if r["irr_kwp"] else (None if M.real() else 0.0),
+                            "av": r["av"] if r["avk"] else None, "tk": r["tk"]}
                 for r in rows if r["op"]}) + "</div>")
     return page(tt("Map", "Mapa"), body, "map", sample=True)
 
@@ -970,12 +1168,12 @@ def sites():
         x = lv[s.code]
         if s.operating:
             i = op.index(s)
-            h = M.history(s, yday, 30, i, len(op))
-            e30 = sum(d.kwh for d in h)
-            irr = sum(d.irr_kwh_m2 for d in h)
-            pr = e30 / (s.kwp * irr) if irr else None
-            av = sum(d.availability for d in h) / len(h)
-            extra = f'<td class="n">{UI.num(e30 / 1000, 1)}</td><td class="n">{UI.num(e30 / s.kwp / 30, 2)}</td><td class="n">{pr * 100:.1f}%</td><td class="n">{av * 100:.2f}%</td>'
+            m = M.summarize(s, M.history(s, yday, 30, i, len(op)))
+            if m.days:
+                av_ = "-" if m.availability is None else (f"{m.availability * 100:.1f}%" if M.real() else f"{m.availability * 100:.2f}%")
+                extra = f'<td class="n">{UI.num(m.kwh / 1000, 1)}</td><td class="n">{UI.num(m.kwh / s.kwp / m.days, 2)}</td><td class="n">{pr_cell(m, tt)}</td><td class="n">{av_}</td>'
+            else:
+                extra = f'<td class="n" colspan="4"><span class="muted small">{tt("no data yet", "sin datos aún")}</span></td>'
         else:
             extra = f'<td class="n" colspan="4"><span class="muted small">PTO {UI.e(s.pto)}</span></td>'
         sub = " · ".join(x for x in (s.code, UI.e(s.city), UI.e(s.customer)) if x)
@@ -985,9 +1183,9 @@ def sites():
         rows += (f'<tr data-l="{lk_}"><td><a href="/sites/{s.code}/"><b>{UI.e(s.name)}</b></a>{need_}{_site_prog_pill(s.code, tt, pcache)}'
                  f'{(" " + _list_chips(pl_, tt)) if pl_ else ""}<div class="small muted">{sub}</div></td>'
                  f'<td>{UI.status_pill(x.status, tt)}</td><td class="n">{UI.num(s.kwp, 0)}</td><td class="n">{UI.num(x.kw_now)}</td>'
-                 f'<td class="n">{UI.num(x.kwh_today)}</td>{extra}</tr>')
+                 f'<td class="n">{UI.num(x.kwh_today if not M.real() or (x.now or {}).get("has_today") else None)}</td>{extra}</tr>')
     body = f"""<div class="kick">{tt("Sites", "Sitios")}</div><h1 class="pt">{tt("Every rooftop, live", "Cada techo, en vivo")}</h1>{_sites_tabs("list", tt)}
-<div class="card" style="margin-top:12px;overflow-x:auto">{_list_tabs(PG.list_counts(places), tt, "stab") if places else ""}<p class="small" style="margin:0 0 6px">{demo_tag(tt)} {tt("Status, power, energy, yield, PR and availability below are simulated.", "Estado, potencia, energía, rendimiento, PR y disponibilidad abajo son simulados.")}</p><table class="t" id="stab"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Status", "Estado")}</th><th class="n">kWp</th><th class="n">kW {tt("now", "ahora")}</th>
+<div class="card" style="margin-top:12px;overflow-x:auto">{_list_tabs(PG.list_counts(places), tt, "stab") if places else ""}{source_note(tt) if M.real() else f'<p class="small" style="margin:0 0 6px">{demo_tag(tt)} {tt("Status, power, energy, yield, PR and availability below are simulated.", "Estado, potencia, energía, rendimiento, PR y disponibilidad abajo son simulados.")}</p>'}<table class="t" id="stab"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Status", "Estado")}</th><th class="n">kWp</th><th class="n">kW {tt("now", "ahora")}</th>
 <th class="n">kWh {tt("today", "hoy")}</th><th class="n">MWh 30 d</th><th class="n">{tt("Yield", "Rendimiento")} kWh/kWp·d</th><th class="n">PR 30 d</th><th class="n">{tt("Avail.", "Disp.")} 30 d</th></tr>{rows}</table></div>"""
     return page(tt("Sites", "Sitios"), body, "sites", sample=True)
 
@@ -1000,28 +1198,30 @@ def site_page(code):
     now = now_mx()
     op = rg.operating
     i = op.index(s) if s in op else 0
-    x = M.live(s, now, i, len(op))
+    x = view_state(M.live(s, now, i, len(op)))
+    show = s.operating or (M.real() and x.now is not None and x.now["last_ts"])      # v427: a plant before PTO may already send data
     c = db()
     tks = c.execute("SELECT * FROM tickets WHERE site_code=? OR id IN (SELECT ticket_id FROM order_lines WHERE site_code=?) "
                     "ORDER BY id DESC LIMIT 8", (s.code, s.code)).fetchall()
     docs = c.execute("SELECT * FROM documents WHERE site_code=? AND deleted=0 ORDER BY id DESC LIMIT 12", (s.code,)).fetchall()
     in_prog = prog_on() and PG.site_row(c, PROGRAM_ID, s.code) is not None       # v412: the site's file starts with its program
-    if s.operating:
+    if show:
         r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(op))
         h = M.history(s, now.date() - dt.timedelta(days=1), 30, i, len(op))
         curve = UI.area_chart(r.series, unit="kW")
-        bars = UI.bar_chart([(d.day.isoformat(), d.kwh, d.expected_kwh) for d in h], w=1300, h=280)
-        e30 = sum(d.kwh for d in h)
-        av = sum(d.availability for d in h) / len(h)
-        irr = sum(d.irr_kwh_m2 for d in h)
-        donuts = (f'<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">{UI.donut(av, UI.TEAL, label=f"{av * 100:.1f}%")}<div><b>{tt("Availability", "Disponibilidad")}</b><div class="small muted">30 d · MSA</div></div>'
-                  f'{UI.donut(e30 / (s.kwp * irr) if irr else 0, UI.SKY, label=f"{(e30 / (s.kwp * irr) if irr else 0) * 100:.0f}%")}<div><b>PR</b><div class="small muted">30 d</div></div></div>')
+        m_ = M.summarize(s, h)
+        # a plant that makes what the building uses is not late against the sun: no expected line, no amber
+        bars = UI.bar_chart([(d.day.isoformat(), d.kwh, None if M.real() and (m_.limited or not d.expected_kwh) else d.expected_kwh) for d in h], w=1300, h=280)
+        e30, av, pr_ = m_.kwh, m_.availability, m_.pr
+        no_pr = M.real() and (m_.limited or pr_ is None)
+        donuts = (f'<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">{UI.donut(av or 0, UI.TEAL, label="-" if av is None else f"{av * 100:.1f}%")}<div><b>{tt("Availability", "Disponibilidad")}</b><div class="small muted">{tt("from the data", "de los datos") if M.real() else "30 d · MSA"}</div></div>'
+                  f'{UI.donut(0 if no_pr else (pr_ or 0), UI.SKY, label="-" if no_pr else f"{(pr_ or 0) * 100:.0f}%")}<div><b>PR</b><div class="small muted">{pr_cell(m_, tt) if no_pr else "30 d"}</div></div></div>')
         live_cards = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy")} {demo_tag(tt)}<span class="r">{UI.status_pill(x.status, tt)}</span></h2>{curve}
 <div class="small muted">{tt("Last reading", "Última lectura")} {x.last_seen or "-"} · {UI.num(x.kwh_today)} kWh {tt("today", "hoy")}</div></div>
-<div class="card"><h2>{tt("Health", "Salud")} {demo_tag(tt)}</h2>{donuts}<p class="small muted" style="margin-top:12px">{tt("Specific yield 30 d", "Rendimiento específico 30 d")}: <b>{UI.num(e30 / s.kwp, 0)} kWh/kWp</b> · {UI.num(e30 / 1000, 1)} MWh</p></div></div>
-<div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")} {demo_tag(tt)} <a class="btn sm ghost" href="/sites/{s.code}/strings">{tt("String map", "Mapa de cadenas")} ›</a><span class="r muted">{tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>"""
-    else:
-        live_cards = f'<div class="card" style="margin-top:16px"><h2>{tt("Not yet in operation", "Aún no en operación")}</h2><p>{tt("Permission to Operate planned", "Permiso de operación planeado")}: <b>{UI.e(s.pto)}</b>. {tt("Monitoring starts at the ARGIA onboarding inspection.", "El monitoreo inicia con la inspección de onboarding de ARGIA.")}</p></div>'
+<div class="card"><h2>{tt("Health", "Salud")} {demo_tag(tt)}</h2>{donuts}<p class="small muted" style="margin-top:12px">{tt("Specific yield 30 d", "Rendimiento específico 30 d")}: <b>{UI.num(e30 / s.kwp if s.kwp else None, 0)} kWh/kWp</b> · {UI.num(e30 / 1000, 1)} MWh{" · " + tt("days with data", "días con datos") + f": {m_.days}" if M.real() else ""}</p>{site_weather(x, now, tt)}</div></div>{source_note(tt)}{inverter_card(s, x, now, tt)}
+<div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")} {demo_tag(tt)} {"" if M.real() and not (argia_user() and s.operating) else f'<a class="btn sm ghost" href="/sites/{s.code}/strings">{tt("String map", "Mapa de cadenas")} ›</a>'}<span class="r muted">{tt("bar: actual (limited output: the plant makes what the building uses)", "barra: real (salida limitada: la planta produce lo que consume el edificio)") if M.real() and m_.limited else tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>"""
+    if not s.operating:
+        live_cards = ("" if not show else live_cards) + f'<div class="card" style="margin-top:16px"><h2>{tt("Not yet in operation", "Aún no en operación")}</h2><p>{tt("Permission to Operate planned", "Permiso de operación planeado")}: <b>{UI.e(s.pto)}</b>. {tt("Monitoring starts at the ARGIA onboarding inspection.", "El monitoreo inicia con la inspección de onboarding de ARGIA.")}</p></div>'
     st_lbl = dict((k, tt(en, es)) for k, en, es in S.TICKET_STATUSES + CAT.ORDER_STATUSES)
     trs = "".join(f'<tr><td><a href="/tickets/{tk["number"]}/">{tk["number"]}</a></td><td>{UI.e(tk["title"])}</td><td>{UI.e(st_lbl.get(tk["status"], tk["status"]))}</td></tr>' for tk in tks) \
         or f'<tr><td class="muted">{tt("No tickets.", "Sin tickets.")}</td></tr>'
@@ -1216,6 +1416,8 @@ def site_photo_save(code):
 def _sites_tabs(on: str, tt) -> str:
     tabs = [("list", "/sites/", tt("Sites", "Sitios")), ("handover", "/sites/handover/", tt("Handover", "Entrega")),
             ("meters", "/sites/meters/", tt("Energy per meter", "Energía por medidor"))]          # v414
+    if M.real() and not argia_user():
+        tabs.pop()                                       # v427: until every solar meter in Hark is checked
     return '<div class="tabs">' + "".join(f'<a class="tab{" on" if k == on else ""}" href="{h}">{UI.e(lbl)}</a>' for k, h, lbl in tabs) + "</div>"
 
 
@@ -2683,7 +2885,24 @@ def _alarm_tabs(on: str, tt, n: Dict[str, int]) -> str:
 def _mode_banner(c, tt) -> str:
     if AL.setting(c, "mail_mode") == "live":
         return f'<div class="flash">{tt("E-mail: LIVE - critical alarms are mailed at once, the digest at 07:30. Alarms from SAMPLE data are never mailed.", "Correo: EN VIVO - las alarmas críticas se envían al momento, el resumen a las 07:30. Las alarmas de datos de MUESTRA nunca se envían.")}</div>'
-    return f'<div class="flash err">{tt("E-mail: DRY-RUN - every message is written to the outbox and shown here, nothing is sent. It switches to live when the SolarEdge / Hark data is connected.", "Correo: PRUEBA - cada mensaje se escribe en la bandeja de salida y se muestra aquí, no se envía nada. Pasa a vivo cuando se conecten los datos de SolarEdge / Hark.")}</div>'
+    return f'<div class="flash err">{tt("E-mail: DRY-RUN - every message is written to the outbox and shown here, nothing is sent, until an ARGIA administrator switches it to live below.", "Correo: PRUEBA - cada mensaje se escribe en la bandeja de salida y se muestra aquí, no se envía nada, hasta que un administrador de ARGIA lo pase a vivo abajo.")}</div>'
+
+
+def _hark_alarms_card(rg, tt) -> str:
+    """v427, ARGIA only: what Hark itself has open, and how the last read went."""
+    if not M.real():
+        return ""
+    st = M.provider().status()
+    ts = int(st.get("refresh_ts") or 0)
+    when = (dt.datetime.fromtimestamp(ts, dt.timezone.utc) + M.MX_OFFSET).strftime("%d %b %Y %H:%M") if ts else "-"
+    old = time.time() - ts > 3600
+    errs = int(st.get("refresh_errors") or 0)
+    rows = "".join(f'<tr><td><b>{UI.e(_site_name(rg, a["code"]))}</b><div class="small muted">{UI.e(a["code"])}</div></td><td>{UI.e(a["device"])}</td><td>{UI.e(a["rule"])}</td>'
+                   f'<td>{UI.e(a["severity"])}</td><td class="small nw">{mx_time(a["opened_utc"])}</td></tr>' for a in M.provider().hark_alarms()) \
+        or f'<tr><td class="muted" colspan="5">{tt("None.", "Ninguna.")}</td></tr>'
+    return (f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Open in Hark (SolarEdge ONE Enterprise)", "Abiertas en Hark (SolarEdge ONE Enterprise)")}'
+            f'<span class="r"><span class="pill {"s-bad" if old else ("s-warn" if errs else "s-ok")}">{tt("last read", "última lectura")} {when} · {st.get("refresh_devices", "-")} {tt("devices", "equipos")} · {errs} {tt("errors", "errores")}</span></span></h2>'
+            f'<table class="t"><tr><th>{tt("Site", "Sitio")}</th><th>{tt("Device", "Equipo")}</th><th>{tt("Alarm", "Alarma")}</th><th></th><th>{tt("Open since", "Abierta desde")}</th></tr>{rows}</table></div>')
 
 
 def _alarm_rows(c, rg, rows, tt, work: bool) -> str:
@@ -2712,6 +2931,7 @@ def _alarm_rows(c, rg, rows, tt, work: bool) -> str:
 
 @app.get("/alarms/")
 def alarms_page(msg: str = "", err: bool = False):
+    argia_only()
     tt = t()
     rg = reg()
     c = db()
@@ -2750,7 +2970,7 @@ def alarms_page(msg: str = "", err: bool = False):
             + flash(msg, err) + _mode_banner(c, tt) + _alarm_tabs("alarms", tt, n) + kp
             + f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Open", "Abiertas")}</h2><table class="t">{head}{op}</table></div>'
             + f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Cleared in the last 7 days", "Resueltas en los últimos 7 días")}</h2><table class="t">{head}{cl}</table></div>'
-            + mine + sett)
+            + _hark_alarms_card(rg, tt) + mine + sett)
     return page(tt("Alarms", "Alarmas"), body, "alarms", sample=True)
 
 
@@ -2797,7 +3017,7 @@ def review_evidence(rg, day: dt.date) -> List[Dict]:
     out = []
     for i, s in enumerate(op):
         r = M.day_result(s.code, s.lat, s.lon, s.kwp, day, upto=upto, index=i, n_sites=len(op))
-        comp = sum(1 for _, v in r.series if v is not None) / max(1, len(r.series))
+        comp = r.data_share
         out.append({"site": s.code, "name": s.name, "kwh": r.kwh, "expected_kwh": r.expected_kwh,
                     "ratio": round(r.kwh / r.expected_kwh, 3) if r.expected_kwh else None, "pr": r.pr,
                     "availability": r.availability, "completeness": round(comp, 3), "source": M.source_for(s)})
@@ -2806,6 +3026,7 @@ def review_evidence(rg, day: dt.date) -> List[Dict]:
 
 @app.get("/alarms/review")
 def review_page(msg: str = "", err: bool = False):
+    argia_only()
     tt = t()
     rg = reg()
     c = db()
@@ -2839,7 +3060,7 @@ def review_page(msg: str = "", err: bool = False):
             ratio = "-" if x["ratio"] is None else f'{x["ratio"] * 100:.0f}%'
             pr = "-" if x["pr"] is None else f'{x["pr"] * 100:.1f}%'
             er += (f'<tr><td><b>{UI.e(x["name"])}</b></td><td class="n">{UI.num(x["kwh"])}</td><td class="n">{UI.num(x["expected_kwh"])}</td>'
-                   f'<td class="n">{ratio}</td><td class="n">{pr}</td><td class="n">{x["availability"] * 100:.1f}%</td>'
+                   f'<td class="n">{ratio}</td><td class="n">{pr}</td><td class="n">{_pct(x["availability"])}</td>'
                    f'<td class="n">{x["completeness"] * 100:.0f}%</td></tr>')
         form = (f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Record the review", "Registrar la revisión")}</h2>'
                 + (f'<form method="get" style="margin-bottom:8px"><select name="day" style="width:auto" onchange="this.form.submit()">{dopts}</select></form>' if open_days else
@@ -3010,7 +3231,7 @@ def _report_tables(d: Dict, tt, rg, site: str = "") -> str:
                   f'<td class="small">{w["priority"]} · {UI.e(w["class"])}</td><td class="n">{dl_txt}</td><td class="n">{hr_txt}</td>'
                   f'<td><span class="pill {pc}">{UI.e(stl.get(w["clock"], w["clock"]))}</span></td></tr>')
     wrows = wrows or f'<tr><td class="muted" colspan="6">{tt("No work orders this month.", "Sin órdenes de trabajo este mes.")}</td></tr>'
-    logs = [x for x in d["log"] if keep(x["site"])]
+    logs = [x for x in d["log"] if keep(x["site"]) and (x["type"] != "alarm" or not M.real() or argia_user())]
     lrows = "".join(f'<tr><td class="small nw">{mx_time(x["ts"])}</td><td class="small">{UI.e(_site_name(rg, x["site"]))}</td>'
                     f'<td class="small">{UI.e(x["type"])}{(" · " + UI.e(x["severity"])) if x["severity"] else ""}{SAMPLE_PILL if x["sample"] else ""}</td><td class="small">{UI.e(x["text"])}</td></tr>'
                     for x in logs[:300]) or f'<tr><td class="muted" colspan="4">{tt("Nothing logged.", "Sin registros.")}</td></tr>'
@@ -3051,12 +3272,13 @@ def report_page(month, msg: str = "", err: bool = False):
     pend = p.get("exclusions_pending", 0)
     tiles = ('<div class="hero tiles"><div class="kpis">'
              + _kpi(tt("Actual energy", "Energía real"), f'{UI.num(p["kwh"] / 1000, 1)}<small>MWh</small>', f'{p["days"]} {tt("of", "de")} {p["days_in_month"]} {tt("days", "días")}')
-             + _kpi(tt("vs expected (weather adjusted)", "vs esperado (ajustado por clima)"), _pct(_ratio(p["kwh"], p["expected_kwh"])), f'{UI.num(p["expected_kwh"] / 1000, 1)} MWh')
+             + _kpi(tt("vs expected (weather adjusted)", "vs esperado (ajustado por clima)"), _pct(_ratio(p.get("cmp_kwh", p["kwh"]), p.get("cmp_exp", p["expected_kwh"]))),
+                    f'{UI.num(p.get("cmp_exp", p["expected_kwh"]) / 1000, 1)} MWh' + (f' · {tt("plants with a sun sensor and no output limit", "plantas con sensor de sol y sin límite de salida")}' if M.real() else ""))
              + _kpi(tt("vs design (PVsyst / Helioscope)", "vs diseño (PVsyst / Helioscope)"), _pct(_ratio(p["kwh"] if p["design_sites"] == p["sites"] else None, p["design_kwh"])),
                     (f'{p["design_sites"]} {tt("of", "de")} {p["sites"]} {tt("sites provided", "sitios con dato")}'))
              + _kpi(tt("Insolation", "Insolación"), f'{p["irr_kwh_m2"]:.1f}<small>kWh/m²</small>', tt("kWp-weighted", "ponderada por kWp"))
-             + _kpi("PR", _pct(p["pr"]), "")
-             + _kpi(tt("MSA availability", "Disponibilidad MSA"), _pct(msa, 2),
+             + _kpi("PR", _pct(p["pr"]), f'{p["pr_sites"]} {tt("plants", "plantas")}' if M.real() and "pr_sites" in p else "")
+             + _kpi(tt("MSA availability", "Disponibilidad MSA"), _pct(msa, 2), tt("starts with the contract", "inicia con el contrato") if msa is None else
                     f'{tt("guarantee", "garantía")} {d["guarantee"] * 100:g}% · ' + (tt("met", "cumplida") if av_ok else tt("below", "debajo"))
                     + (f' · {pend} {tt("exclusion(s) awaiting Prologis", "exclusión(es) esperando a Prologis")}' if pend else ""))
              + _kpi(tt("Response time met", "Tiempo de respuesta cumplido"), f'{d["response_met"]}/{d["response_closed"]}', tt("work orders", "órdenes"))
@@ -3065,8 +3287,9 @@ def report_page(month, msg: str = "", err: bool = False):
     srows = ""
     for x in d["sites"]:
         srows += (f'<tr><td><a href="/reports/{month}/{x["code"]}/"><b>{UI.e(x["name"])}</b></a><div class="small muted">{x["code"]}</div></td><td class="n">{UI.num(x["kwp"], 0)}</td>'
-                  f'<td class="n">{UI.num(x["kwh"])}</td><td class="n">{UI.num(x["expected_kwh"])}</td><td class="n">{"-" if x["design_kwh"] is None else UI.num(x["design_kwh"])}</td>'
-                  f'<td class="n">{_pct(_ratio(x["kwh"], x["expected_kwh"]), 0)}</td><td class="n">{x["irr_kwh_m2"]:.1f}</td><td class="n">{_pct(x["pr"])}</td>'
+                  f'<td class="n">{UI.num(x["kwh"])}</td><td class="n">{"-" if M.real() and not x.get("cmp_exp") else UI.num(x["expected_kwh"])}</td><td class="n">{"-" if x["design_kwh"] is None else UI.num(x["design_kwh"])}</td>'
+                  f'<td class="n">{_pct(_ratio(x.get("cmp_kwh", x["kwh"]), x.get("cmp_exp", x["expected_kwh"])), 0)}</td><td class="n">{x["irr_kwh_m2"]:.1f}</td>'
+                  f'<td class="n">{tt("limited", "limitada") if x.get("limited") else _pct(x["pr"])}</td>'
                   f'<td class="n">{_pct(x.get("msa_availability"), 2)}</td><td class="n">{_pct(x["completeness"], 0)}</td></tr>')
     chart = UI.bar_chart([(k, a, e) for k, a, e in d["daily"]], w=1300, h=260)
     notes = ""
@@ -3088,7 +3311,7 @@ def report_page(month, msg: str = "", err: bool = False):
             f'<a class="btn ghost" style="margin-left:auto" href="/reports/{month}/report.xlsx">{tt("Spreadsheet", "Hoja de cálculo")}</a>'
             f'<a class="btn ghost" href="javascript:window.print()">{tt("Print / PDF", "Imprimir / PDF")}</a></div>'
             + tiles + notes
-            + f'<div class="card" style="margin-top:16px"><h2>{tt("Portfolio energy per day", "Energía del portafolio por día")}<span class="r muted">{tt("bar: actual · line: expected (weather adjusted)", "barra: real · línea: esperado (ajustado por clima)")}</span></h2>{chart}</div>'
+            + f'<div class="card" style="margin-top:16px"><h2>{tt("Portfolio energy per day", "Energía del portafolio por día")}<span class="r muted">{"" if M.real() else tt("bar: actual · line: expected (weather adjusted)", "barra: real · línea: esperado (ajustado por clima)")}</span></h2>{chart}</div>'
             + f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Sites", "Sitios")}</h2><table class="t"><tr><th>{tt("Site", "Sitio")}</th><th class="n">kWp</th>'
             f'<th class="n">{tt("Actual", "Real")} kWh</th><th class="n">{tt("Expected", "Esperado")} kWh</th><th class="n">{tt("Design", "Diseño")} kWh</th><th class="n">{tt("vs exp.", "vs esp.")}</th>'
             f'<th class="n">kWh/m²</th><th class="n">PR</th><th class="n">{tt("MSA avail.", "Disp. MSA")}</th><th class="n">{tt("Data", "Datos")}</th></tr>{srows}</table>'
@@ -3106,7 +3329,7 @@ def report_site_page(month, code):
     x = next((s for s in d["sites"] if s["code"] == code.upper()), None) or abort(404)
     tiles = ('<div class="hero tiles"><div class="kpis">'
              + _kpi(tt("Actual energy", "Energía real"), f'{UI.num(x["kwh"] / 1000, 1)}<small>MWh</small>', f'{UI.num(x["kwp"], 1)} kWp')
-             + _kpi(tt("vs expected", "vs esperado"), _pct(_ratio(x["kwh"], x["expected_kwh"])), f'{UI.num(x["expected_kwh"])} kWh')
+             + _kpi(tt("vs expected", "vs esperado"), _pct(_ratio(x.get("cmp_kwh", x["kwh"]), x.get("cmp_exp", x["expected_kwh"]))), f'{UI.num(x["expected_kwh"])} kWh')
              + _kpi(tt("vs design", "vs diseño"), _pct(_ratio(x["kwh"], x["design_kwh"])), "-" if x["design_kwh"] is None else f'{UI.num(x["design_kwh"])} kWh')
              + _kpi(tt("Insolation", "Insolación"), f'{x["irr_kwh_m2"]:.1f}<small>kWh/m²</small>', "")
              + _kpi("PR", _pct(x["pr"]), "") + _kpi(tt("MSA availability", "Disponibilidad MSA"), _pct(x.get("msa_availability"), 2), "")
@@ -3373,7 +3596,7 @@ def availability_page(msg: str = "", err: bool = False):
             + f'<div class="card" style="margin-top:16px;overflow-x:auto"><table class="t"><tr><th>{tt("Site", "Sitio")}</th><th class="n">H_ttp</th><th class="n">kW_np</th>'
             f'<th class="n">{tt("Unavailable", "No disponible")} kWh-eq</th><th class="n">{tt("Excluded", "Excluido")} kWh-eq</th><th class="n">{tt("Availability", "Disponibilidad")}</th>'
             f'<th class="n">{tt("Incl. claimed", "Incl. reclamadas")}</th></tr>{rows}</table>'
-            f'<p class="small muted">{tt("Irradiance and kW_np", "Irradiancia y kW_np")}: {tt("SAMPLE irradiance until the site sensors are connected; kW_np = the site DC kWp.", "irradiancia de MUESTRA hasta conectar los sensores; kW_np = kWp DC del sitio.")}</p></div>'
+            f'<p class="small muted">{tt("Irradiance and kW_np", "Irradiancia y kW_np")}: {tt("the site's sun sensor (clear sky where there is none); kW_np = the site DC kWp. The figure starts once the site's contract terms are entered.", "el sensor de sol del sitio (cielo despejado donde no hay); kW_np = kWp DC del sitio. La cifra inicia al registrar los términos del contrato del sitio.") if M.real() else tt("SAMPLE irradiance until the site sensors are connected; kW_np = the site DC kWp.", "irradiancia de MUESTRA hasta conectar los sensores; kW_np = kWp DC del sitio.")}</p></div>'
             + f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Unavailability incidents", "Incidentes de indisponibilidad")}</h2><table class="t"><tr><th>#</th><th>{tt("Site / component", "Sitio / componente")}</th>'
             f'<th class="n">DC kW</th><th>{tt("From / to", "Desde / hasta")}</th><th>{tt("Cause", "Causa")}</th></tr>{ir}</table></div>'
             + f'<div class="card" style="margin-top:16px;overflow-x:auto"><h2>{tt("Exclusion register", "Registro de exclusiones")}</h2><table class="t"><tr><th>#</th><th>{tt("Where", "Dónde")}</th>'
@@ -3756,7 +3979,8 @@ def export_zip():
             cur = c.execute(q)
             put(name, [d[0] for d in cur.description], [list(r) for r in cur.fetchall()])
         z.writestr("README.txt", "ARGIA for Prologis - data export\nGenerated " + now.isoformat(timespec="minutes") +
-                   " Mexico City time.\nsource=sample: simulated until SolarEdge access is granted.\nDocuments: files are available one by one in /docs/, or as a full archive on request.\n")
+                   " Mexico City time.\n" + ("source=measured: read from the plants through Hark; expected_kwh = measured sun x kWp x 0.80; availability from the data, not the contract figure.\n" if M.real()
+                                                 else "source=sample: simulated until SolarEdge access is granted.\n") + "Documents: files are available one by one in /docs/, or as a full archive on request.\n")
     S.audit(c, g.user["username"], ip(), "data_export", "export.zip", f"{len(buf.getvalue())} bytes")
     return Response(buf.getvalue(), mimetype="application/zip",
                     headers={"Content-Disposition": f"attachment; filename=prologis_export_{now:%Y%m%d}.zip"})
@@ -6531,9 +6755,26 @@ def _demo_note(tt, en: str, es: str) -> str:
     return (f'<div class="sample" style="border-radius:12px;margin:10px 0 0;text-align:left">{tt("DEMO", "DEMO")} - {tt(en, es)}</div>')
 
 
+def _METERS_DEMO(tt) -> str:                                   # noqa: N802
+    return _demo_note(tt, "sample readings until Prologis's meters and their data connection are available; one meter per rooftop at the interconnection point until the mapping is set.",
+                      "lecturas de muestra hasta que estén disponibles los medidores de Prologis y su conexión de datos; un medidor por techo en el punto de interconexión hasta definir la asignación.")
+
+
+def _meter_table(s, ms, days, hist):
+    """MT.table with the measured solar meters instead of the sample; a plant without a reading has gaps, not zeros."""
+    if not M.real():
+        return MT.table(s.code, ms, [(d, hist.get(d, 0.0)) for d in days])
+    ms[:] = [MT.Meter("SOLAR", "Solar", "interconnection", 1.0)]
+    mk = M.provider().meter_kwh(s.code, days)
+    rows = [(d, {"SOLAR": mk[d]}, hist.get(d, 0.0)) for d in days]
+    return rows, {"SOLAR": round(sum(v or 0.0 for v in mk.values()), 1)}, round(sum(hist.get(d, 0.0) for d in days), 1)
+
+
 @app.get("/sites/meters/")
 def meters_page():
-    """v414 (manual module 12): energy per Prologis meter, reconciled with the rooftop's inverters - DEMO."""
+    """v414 (manual module 12): energy per Prologis meter, reconciled with the rooftop's inverters - DEMO, or
+    measured (v427: the plant's solar meters; ARGIA only until every meter is checked)."""
+    argia_only()
     tt = t()
     rg = reg()
     op = rg.operating
@@ -6548,7 +6789,7 @@ def meters_page():
     for i, s in enumerate(op):
         hist = {d.day: d.kwh for d in M.history(s, days[-1], len(days), i, len(op))} if days else {}
         ms = MT.meters_of(s)
-        trows, tot, inv = MT.table(s.code, ms, [(d, hist.get(d, 0.0)) for d in days])
+        trows, tot, inv = _meter_table(s, ms, days, hist)
         rc = MT.reconcile(tot, inv)
         n_ok += rc.status == "ok"
         n_check += rc.status == "check"
@@ -6571,7 +6812,7 @@ def meters_page():
     opts = "".join(f'<option value="{x}" {"selected" if x == ym else ""}>{x}</option>' for x in _months_back(last, 6))
     body = f"""<div class="kick">{tt("Sites", "Sitios")}</div><h1 class="pt">{tt("Energy per meter", "Energía por medidor")}</h1>{_sites_tabs("meters", tt)}
 <p class="muted" style="max-width:980px">{tt("The energy at each Prologis meter (per building, tenant or interconnection point), day by day and per month, reconciled every month with the rooftop's inverters so the figures add up. Each meter is mapped once at onboarding to the inverters behind it.", "La energía en cada medidor de Prologis (por edificio, inquilino o punto de interconexión), por día y por mes, conciliada cada mes con los inversores del techo para que las cifras cuadren. Cada medidor se asigna una vez en el arranque a los inversores que tiene detrás.")}</p>
-{_demo_note(tt, "sample readings until Prologis's meters and their data connection are available; one meter per rooftop at the interconnection point until the mapping is set.", "lecturas de muestra hasta que estén disponibles los medidores de Prologis y su conexión de datos; un medidor por techo en el punto de interconexión hasta definir la asignación.")}
+{"" if M.real() else _METERS_DEMO(tt)}
 <form method="get" style="margin:12px 0;display:flex;gap:8px;align-items:center"><label class="small">{tt("Month", "Mes")}</label><select name="m" onchange="this.form.submit()" style="width:auto">{opts}</select>
 <span class="small muted">{len(op)} {tt("rooftops", "techos")} · {n_ok} {tt("reconciled", "conciliados")} · {n_check} {tt("to check", "por revisar")} · {tt("tolerance", "tolerancia")} ±{MT.TOLERANCE * 100:.0f}%</span>
 <a class="btn sm ghost" href="/sites/meters/energy.csv?m={ym}" style="margin-left:auto">CSV</a></form>
@@ -6589,6 +6830,7 @@ def _months_back(last: dt.date, n: int) -> List[str]:
 
 @app.get("/sites/meters/energy.csv")
 def meters_csv():
+    argia_only()
     rg = reg()
     op = rg.operating
     last = today_mx() - dt.timedelta(days=1)
@@ -6605,12 +6847,12 @@ def meters_csv():
             continue
         hist = {d.day: d.kwh for d in M.history(s, days[-1], len(days), i, len(op))} if days else {}
         ms = MT.meters_of(s)
-        for d, r, _k in MT.table(s.code, ms, [(d, hist.get(d, 0.0)) for d in days])[0]:
+        for d, r, _k in _meter_table(s, ms, days, hist)[0]:
             for m in ms:
-                w.writerow(["DEMO", s.code, m.id, m.name, m.kind, d.isoformat(), r[m.id]])
+                w.writerow(["measured" if M.real() else "DEMO", s.code, m.id, m.name, m.kind, d.isoformat(), r[m.id]])
     S.audit(db(), g.user["username"], ip(), "meters_export", ym, sel)
     return Response("﻿" + buf.getvalue(), mimetype="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="energy_per_meter_{ym}{("_" + sel) if sel else ""}_DEMO.csv"'})
+                    headers={"Content-Disposition": f'attachment; filename="energy_per_meter_{ym}{("_" + sel) if sel else ""}{"" if M.real() else "_DEMO"}.csv"'})
 
 
 @app.get("/sites/<code>/strings")
@@ -6622,7 +6864,17 @@ def strings_page(code):
     if not s.operating:
         abort(404)
     day = today_mx()
-    sv = STR.sample(s.code, s.kwp, day)
+    if M.real():                                          # v427: the real input currents of yesterday (read once a day)
+        argia_only()
+        day -= dt.timedelta(days=1)
+        sv = STR.measured(M.provider().strings(s.code, day))
+        if not sv:
+            return page(tt("String-level monitoring", "Monitoreo a nivel de cadena"),
+                        f'<div class="kick"><a href="/sites/{s.code}/">{UI.e(s.name)}</a></div><h1 class="pt">{tt("String-level monitoring", "Monitoreo a nivel de cadena")}</h1>'
+                        f'<div class="card" style="margin-top:14px"><p>{tt("No string currents for this plant yesterday: its inverters do not send them to Hark, or they made too little to judge.", "Sin corrientes de cadena de esta planta ayer: sus inversores no las envían a Hark, o produjeron muy poco para juzgar.")}</p></div>',
+                        "sites")
+    else:
+        sv = STR.sample(s.code, s.kwp, day)
     summ = STR.summary(sv)
     col = {STR.SL.OK: "#1e9e5a", STR.SL.LOW: "#e8a23a", STR.SL.VLOW: "#d64545", STR.SL.ZERO: "#5b0f1e"}
     inv_col = ["#2f6fdb", "#9b59d0", "#13a3b5", "#e05aa8", "#a07a3c", "#4a5d73", "#6b8e23", "#c0392b"]
@@ -6630,6 +6882,8 @@ def strings_page(code):
     rule = {STR.SL.OK: tt("90 % or more of its neighbours", "90 % o más de sus vecinas"), STR.SL.LOW: tt("75 to 90 %", "75 a 90 %"),
             STR.SL.VLOW: tt("below 75 %", "menos de 75 %"), STR.SL.ZERO: tt("no current while the neighbours produce (string off, open fuse or connector)",
                                                                            "sin corriente mientras las vecinas producen (cadena apagada, fusible o conector abierto)")}
+    str_note = (f'<p class="small muted">{tt("Measured input currents of", "Corrientes de entrada medidas del")} {day:%d %b %Y}, 10:00 - 18:00. {tt("Schematic roof until the as-built drawing is loaded; an input can carry two strings.", "Techo esquemático hasta cargar el plano as-built; una entrada puede llevar dos cadenas.")}</p>'
+                if M.real() else _demo_note(tt, "schematic roof and sample values. At onboarding ARGIA places every string on the as-built drawing and the HelioScope design, numbered as on the plan, and reads each string's current from the inverters.", "techo esquemático y valores de muestra. En el arranque ARGIA ubica cada cadena en el plano as-built y en el diseño HelioScope, numerada como en el plano, y lee la corriente de cada cadena de los inversores."))
     # the schematic roof: one block per inverter, strings as rows of modules
     n_inv = max(x.inverter for x in sv)
     per_row = 4 if n_inv > 4 else n_inv
@@ -6637,17 +6891,23 @@ def strings_page(code):
     W = per_row * (bw + gap) + gap
     H = math.ceil(n_inv / per_row) * (bh + gap + 18) + gap
     shapes = []
+    drawn = set()
+    if M.real():                                          # up to 21 inputs an inverter: more rows, thinner
+        bh = 270
+        H = math.ceil(n_inv / per_row) * (bh + gap + 18) + gap
+    rows_h = bh / 11.2 if M.real() else bh / 6.2
     for x in sv:
         bi = x.inverter - 1
         bx = gap + (bi % per_row) * (bw + gap)
         by = gap + (bi // per_row) * (bh + gap + 18) + 18
-        if x.input == 1:
+        if x.inverter not in drawn:
+            drawn.add(x.inverter)
             shapes.append(f'<text x="{bx}" y="{by - 5}" font-size="12" font-weight="700" fill="#3c4b49">{tt("Inverter", "Inversor")} {x.inverter}</text>'
                           f'<rect x="{bx - 4}" y="{by - 2}" width="{bw + 8}" height="{bh + 4}" rx="8" fill="none" stroke="{inv_col[bi % len(inv_col)]}" stroke-width="2" class="ib"/>')
         r, c_ = (x.input - 1) // 2, (x.input - 1) % 2
-        sx, sy = bx + 6 + c_ * (bw / 2), by + 4 + r * (bh / 6.2)
+        sx, sy = bx + 6 + c_ * (bw / 2), by + 4 + r * rows_h
         title = f"{x.label} · {x.index * 100:.0f}% · {lbl[x.cls]}"
-        shapes.append(f'<rect x="{sx:.0f}" y="{sy:.0f}" width="{bw / 2 - 12:.0f}" height="{bh / 6.2 - 5:.0f}" rx="3" data-h="{col[x.cls]}" data-i="{inv_col[bi % len(inv_col)]}" '
+        shapes.append(f'<rect x="{sx:.0f}" y="{sy:.0f}" width="{bw / 2 - 12:.0f}" height="{rows_h - 5:.0f}" rx="3" data-h="{col[x.cls]}" data-i="{inv_col[bi % len(inv_col)]}" '
                       f'fill="{col[x.cls]}"><title>{UI.e(title)}</title></rect>'
                       f'<text x="{sx + 4:.0f}" y="{sy + 13:.0f}" font-size="9.5" fill="#fff" pointer-events="none">S{x.input}</text>')
     svg = f'<svg viewBox="0 0 {W} {H}" width="100%" style="max-width:{W}px;background:#eef2f1;border-radius:12px" id="roof">{"".join(shapes)}</svg>'
@@ -6659,7 +6919,7 @@ def strings_page(code):
     legend = "".join(f'<span><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:{col[c]};vertical-align:-1px"></i> <b>{lbl[c]}</b> · {rule[c]}</span>' for c in STR.CLASS_ORDER)
     body = f"""<div class="kick"><a href="/sites/{s.code}/">{UI.e(s.name)}</a></div><h1 class="pt">{tt("String-level monitoring", "Monitoreo a nivel de cadena")}</h1>
 <p class="muted" style="max-width:980px">{tt("A string is a row of modules on one inverter input. A damaged connector, an open fuse or a dirty row shows first as a string that produces less than its neighbours, long before the rooftop total moves.", "Una cadena es una serie de módulos en una entrada del inversor. Un conector dañado, un fusible abierto o una fila sucia aparecen primero como una cadena que produce menos que sus vecinas, mucho antes de que se note en el total del techo.")}</p>
-{_demo_note(tt, "schematic roof and sample values. At onboarding ARGIA places every string on the as-built drawing and the HelioScope design, numbered as on the plan, and reads each string's current from the inverters.", "techo esquemático y valores de muestra. En el arranque ARGIA ubica cada cadena en el plano as-built y en el diseño HelioScope, numerada como en el plano, y lee la corriente de cada cadena de los inversores.")}
+{str_note}
 <div class="tabs" id="sview" style="margin-top:14px"><button type="button" class="tab on" data-v="h">{tt("Health", "Estado")}</button><button type="button" class="tab" data-v="i">{tt("Inverters", "Inversores")}</button></div>
 <div class="grid g2e" style="margin-top:10px"><div class="card" style="min-width:0"><h2>{UI.e(s.name)} · {len(sv)} {tt("strings", "cadenas")} · {n_inv} {tt("inverters", "inversores")} {demo_tag(tt)}</h2>{svg}
 <div class="legend small" style="margin-top:8px;display:flex;gap:14px;flex-wrap:wrap" id="lh">{legend}</div>
@@ -6669,6 +6929,45 @@ def strings_page(code):
 <script>(function(){{var b=document.querySelectorAll('#sview .tab');b.forEach(function(x){{x.addEventListener('click',function(){{b.forEach(function(y){{y.classList.remove('on');}});x.classList.add('on');
 var v=x.dataset.v;document.querySelectorAll('#roof rect[data-h]').forEach(function(r){{r.setAttribute('fill',v==='h'?r.dataset.h:r.dataset.i);}});document.getElementById('lh').style.display=v==='h'?'':'none';}});}});}})();</script>"""
     return page(tt("String-level monitoring", "Monitoreo a nivel de cadena"), body, "sites", sample=True)
+
+
+DEMO_TABLES = [("ticket_events", "ticket_id IN (SELECT id FROM tickets WHERE sample=1)"), ("order_lines", "ticket_id IN (SELECT id FROM tickets WHERE sample=1)"),
+               ("tickets", "sample=1"), ("alarms", "sample=1"), ("outbox", "sample=1 OR (kind='digest' AND status<>'sent')"), ("unavail_incidents", "sample=1")]
+
+
+def _cli_end_demo(apply: bool) -> int:
+    """v427: the simulated alarms, their messages and the sample tickets leave the platform when it starts to show
+    measured data. Every removed row is first written to a JSON file in DATA_DIR/_attic."""
+    metering_source()
+    if not M.real():
+        print("refused: this instance has no measured data")
+        return 1
+    c = S.connect()
+    keep: Dict[str, List[Dict]] = {}
+    for tbl, cond in DEMO_TABLES:
+        try:
+            keep[tbl] = [dict(r) for r in c.execute(f"SELECT * FROM {tbl} WHERE {cond}")]
+        except sqlite3.OperationalError as ex:
+            print(f"{tbl}: {ex}")
+    linked = c.execute("SELECT count(*) FROM documents WHERE ticket_id IN (SELECT id FROM tickets WHERE sample=1)").fetchone()[0]
+    print("demo rows: " + ", ".join(f"{k} {len(v)}" for k, v in keep.items()) + f"; documents on sample tickets: {linked}")
+    if linked:
+        print("refused: a real document hangs on a sample ticket, look at it first")
+        return 1
+    if not apply:
+        print("nothing changed (add --apply)")
+        return 0
+    os.makedirs(os.path.join(DATA_DIR, "_attic"), mode=0o700, exist_ok=True)
+    f = os.path.join(DATA_DIR, "_attic", f"demo_rows_{now_mx():%Y%m%d_%H%M%S}.json")
+    with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+        json.dump(keep, fh, ensure_ascii=False, default=str)
+    with c:
+        for tbl, cond in DEMO_TABLES:
+            if tbl in keep:
+                c.execute(f"DELETE FROM {tbl} WHERE {cond}")
+    S.audit(c, "cli", "", "end_demo", "", ", ".join(f"{k} {len(v)}" for k, v in keep.items()))
+    print(f"removed; copy kept in {f}")
+    return 0
 
 
 def main(argv: List[str]) -> int:
@@ -6733,6 +7032,7 @@ def main(argv: List[str]) -> int:
             return 0
         now = dt.datetime.fromisoformat(argv[2]) if len(argv) >= 3 else now_mx()
         c = S.connect()
+        metering_source()
         cfg = None
         if AL.setting(c, "mail_mode") == "live":
             from argia.alerts import emailer
@@ -6741,6 +7041,8 @@ def main(argv: List[str]) -> int:
         print(f"alarm run {now:%Y-%m-%d %H:%M} MX: " + ", ".join(f"{k}={v}" for k, v in r.items())
               + f" (mail mode {AL.setting(c, 'mail_mode')}{'' if cfg or AL.setting(c, 'mail_mode') != 'live' else ', NO SMTP CONFIG'})")
         return 0
+    if len(argv) >= 2 and argv[1] == "--end-demo":
+        return _cli_end_demo("--apply" in argv)
     if len(argv) >= 3 and argv[1] == "--install-compliance":
         # v419: publish the compliance file (folder with compliance.json and the PDFs) on the Security page
         if not os.path.exists(os.environ.get("ARGIA_PL_DB", S.DEFAULT_DB)):

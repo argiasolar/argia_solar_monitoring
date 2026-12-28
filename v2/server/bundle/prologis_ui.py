@@ -96,7 +96,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 table.t th{text-align:left;font-size:11.5px;color:var(--muted);font-weight:700;letter-spacing:.03em;border-bottom:1px solid var(--line);padding:8px 8px;white-space:nowrap}
 table.t td{border-bottom:1px solid var(--line);padding:9px 8px;vertical-align:middle}
 table.t tr:hover td{background:#f8fbfa}
-td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td.n,th.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 .pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:11.5px;font-weight:700;white-space:nowrap}
 .s-ok{background:#e7f6ea;color:#2f7d32}.s-warn{background:#fff3df;color:#9a6100}.s-bad{background:#fde9e7;color:#b2443c}.s-off{background:#eef1f1;color:#5f6c6a}.s-info{background:#e5f5fc;color:#16759a}.s-lime{background:#eef8e6;color:#3f7a1f}
 .btn{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:10px;background:var(--act);color:#fff;font-weight:700;padding:9px 14px;font-size:13.5px;cursor:pointer;text-decoration:none}
@@ -196,6 +196,11 @@ def status_pill(status: str, t: T) -> str:
          "night": ("s-off", t("Night", "Noche")),
          "inverter_fault": ("s-bad", t("Inverter fault", "Falla de inversor")),
          "comm_loss": ("s-warn", t("Communication loss", "Sin comunicación")),
+         # v427: measured plants
+         "not_producing": ("s-bad", t("Not producing", "Sin producir")),
+         "review": ("s-warn", t("ARGIA is checking", "ARGIA revisando")),
+         "no_data": ("s-off", t("No data", "Sin datos")),
+         "not_connected": ("s-off", t("Not connected yet", "Aún sin conexión")),
          "pre_pto": ("s-info", t("Before PTO", "Antes de PTO"))}
     cls, txt = m.get(status, ("s-off", status))
     return f'<span class="pill {cls}">{e(txt)}</span>'

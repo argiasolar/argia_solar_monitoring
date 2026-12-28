@@ -267,6 +267,8 @@ class Snapshot:
     frozen_n: int = 0                          # consecutive identical non-zero readings
     inverters_down: Tuple[Tuple[str, float], ...] = ()   # (tag, DC kW behind it)
     sample: bool = False
+    comm_limit_min: float = 30.0               # v427: measured plants are read every 20 minutes and alarm after 60
+    last_data: str = ""                        # when the site was last heard, for the text of the alarm
 
 
 @dataclass
@@ -293,13 +295,19 @@ def evaluate(s: Snapshot) -> Tuple[List[Finding], Set[str]]:
     # communication loss (DAS: modem / network)
     if s.daylight or s.night_heartbeat:
         ev.add("comm_loss")
-        limit = COMM_DAY_MIN if s.daylight else COMM_NIGHT_MIN
+        limit = s.comm_limit_min if s.daylight else COMM_NIGHT_MIN
         if s.data_age_min is None or s.data_age_min > limit:
             confirmed = s.meter_kw is not None and s.meter_kw > 0
             age = "never" if s.data_age_min is None else f"{s.data_age_min:.0f} min"
+            if s.last_data:
+                age = f"no data since {s.last_data}"
+            elif s.data_age_min is None and s.comm_limit_min > COMM_DAY_MIN:
+                age = "no data in the last 8 months"
+            else:
+                age = f"no data for {age}"
             out.append(Finding("comm_loss", "COMM_2" if confirmed else "COMM_1", None,
-                               f"no data for {age}" + ("; the billing meter shows production" if confirmed else "; operation not confirmed")))
-    fresh = s.data_age_min is not None and s.data_age_min <= COMM_DAY_MIN and s.kw is not None
+                               age + ("; the billing meter shows production" if confirmed else "; operation not confirmed")))
+    fresh = s.data_age_min is not None and s.data_age_min <= s.comm_limit_min and s.kw is not None
     # production loss
     if s.daylight and fresh:
         lost = None
@@ -553,7 +561,7 @@ def alarm_mail(a, site_name: str, base_url: str) -> Tuple[str, str]:
             + f"Detail: {a['detail']}\n"
             f"Triage due by: {due:%d %b %Y %H:%M} (4 business hours).\n\n"
             f"{base_url}/alarms/#a{a['id']}\n"
-            + ("\nSAMPLE: computed from simulated data until the SolarEdge / Hark access is granted. Not a real event.\n" if a["sample"] else ""))
+            + ("\nSAMPLE: computed from simulated data until the monitoring access is granted. Not a real event.\n" if a["sample"] else ""))
     return subj, body
 
 
@@ -665,12 +673,15 @@ def run(c, rg, now_local: dt.datetime, base_url: str = "https://prologis.argia.c
     """One engine pass (the 5-minute timer): evaluate every operating site,
     upsert alarms, queue a mail for each new or escalated critical alarm,
     the daily checks and digest once after 07:30, then deliver (live mode)."""
-    snapshot = snapshot or sample_snapshot
+    if snapshot is None:                              # v427: the measured plants once this instance has them
+        snapshot = M.provider().snapshot if M.real() else sample_snapshot
     now = (now_local - M.MX_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
     res = RunResult()
     op = rg.operating
     for i, s in enumerate(op):
         snap = snapshot(s, now_local, i, len(op))
+        if snap is None:                              # the plant is not in the monitoring system yet
+            continue
         f, ev = evaluate(snap)
         apply(c, snap, now, f, ev, res)
     queued = 0
@@ -690,8 +701,11 @@ def run(c, rg, now_local: dt.datetime, base_url: str = "https://prologis.argia.c
         yday = now_local.date() - dt.timedelta(days=1)
         for i, s in enumerate(op):
             r = M.day_result(s.code, s.lat, s.lon, s.kwp, yday, index=i, n_sites=len(op))
-            comp = sum(1 for _, v in r.series if v is not None) / max(1, len(r.series))
-            apply_day(c, s.code, now, evaluate_day(r.kwh, r.expected_kwh, comp), True, res)
+            comp = r.data_share
+            if M.real() and (not r.has_data or comp < 0.95 or not r.irr_ok
+                             or M.output_limited(s, M.history(s, yday, 14, i, len(op)))):
+                continue                              # nothing to compare with: an open alarm stays as it is
+            apply_day(c, s.code, now, evaluate_day(r.kwh, r.expected_kwh, comp), not M.real(), res)
         subj, body, sample = digest(c, rg, now_local, base_url)
         queue(c, "digest", today, subj, body, recipients(c, "digest"), sample)
         set_setting(c, "last_digest_day", today, "system")

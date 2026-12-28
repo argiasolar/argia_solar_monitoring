@@ -250,7 +250,8 @@ def build(c, rg, month: str, today: dt.date, now_utc_dt: Optional[dt.datetime] =
         kwh = sum(d.kwh for d in days)
         exp = sum(d.expected_kwh for d in days)
         irr = sum(d.irr_kwh_m2 for d in days)
-        comp = (sum(sum(1 for _, v in d.series if v is not None) / max(1, len(d.series)) for d in days) / len(days)) if days else 0.0
+        comp = (sum(d.data_share for d in days) / len(days)) if days else 0.0
+        sm = M.summarize(s, days)
         des_m = design.get((s.code, start.month))
         des = (des_m * len(days) / ((end - start).days + 1)) if des_m is not None and days else None
         ra = AV.site_result(c, s, a_start, a_end, ("accepted",)) if days else None
@@ -261,11 +262,14 @@ def build(c, rg, month: str, today: dt.date, now_utc_dt: Optional[dt.datetime] =
         for d in days:
             t = daily_tot.setdefault(d.day.isoformat(), [0.0, 0.0])
             t[0] += d.kwh
-            t[1] += d.expected_kwh
+            t[1] += 0.0 if M.real() else d.expected_kwh        # measured: not every plant has a sun sensor, no sum to compare with
         sites.append({"code": s.code, "name": s.name, "kwp": s.kwp, "kwh": round(kwh, 1), "expected_kwh": round(exp, 1),
+                      "cmp_kwh": 0.0 if sm.limited else round(sum(d.kwh for d in days if d.expected_kwh > 0), 1),
+                      "cmp_exp": 0.0 if sm.limited else round(exp, 1),       # v427: actual against expected on the same days only
                       "design_kwh": None if des is None else round(des, 1), "irr_kwh_m2": round(irr, 2),
-                      "pr": round(kwh / (s.kwp * irr), 3) if irr else None,
-                      "availability": round(sum(d.availability for d in days) / len(days), 4) if days else None,
+                      "pr": None if sm.pr is None or sm.limited else round(sm.pr, 3), "limited": sm.limited, "data_days": sm.days,
+                      "pr_kwh": sm.pr_kwh, "pr_irr": sm.irr,
+                      "availability": None if sm.availability is None else round(sm.availability, 4),
                       "completeness": round(comp, 3), "source": M.source_for(s), "days": len(days),
                       "msa_availability": None if not ra or ra.availability is None else round(ra.availability, 5),
                       "msa_availability_claimed": None if not rc_ or rc_.availability is None else round(rc_.availability, 5),
@@ -274,11 +278,17 @@ def build(c, rg, month: str, today: dt.date, now_utc_dt: Optional[dt.datetime] =
     tot = lambda k: round(sum(x[k] for x in sites), 1)                      # noqa: E731
     have_design = [x for x in sites if x["design_kwh"] is not None]
     irr_w = sum(x["irr_kwh_m2"] * x["kwp"] for x in sites)
+    pr_s = [x for x in sites if x["pr"] is not None]             # measured: plants with a sun sensor and without an output limit
+    pr_w = sum(x["pr_irr"] * x["kwp"] for x in pr_s)
+    irr_k = sum(x["kwp"] for x in sites if x["irr_kwh_m2"]) if M.real() else kwp
+    av_s = [x for x in sites if x["availability"] is not None]
+    av_k = sum(x["kwp"] for x in av_s)
     port = {"sites": len(sites), "kwp": round(kwp, 1), "kwh": tot("kwh"), "expected_kwh": tot("expected_kwh"),
             "design_kwh": round(sum(x["design_kwh"] for x in have_design), 1) if have_design else None,
-            "design_sites": len(have_design),
-            "irr_kwh_m2": round(irr_w / kwp, 2) if kwp else 0.0, "pr": round(tot("kwh") / irr_w, 3) if irr_w else None,
-            "availability": round(sum((x["availability"] or 0) * x["kwp"] for x in sites) / kwp, 4) if kwp and any(x["days"] for x in sites) else None,
+            "design_sites": len(have_design), "cmp_kwh": tot("cmp_kwh"), "cmp_exp": tot("cmp_exp"),
+            "irr_kwh_m2": round(irr_w / irr_k, 2) if irr_k else 0.0,
+            "pr": round(sum(x["pr_kwh"] for x in pr_s) / pr_w, 3) if pr_w else None, "pr_sites": len(pr_s),
+            "availability": round(sum(x["availability"] * x["kwp"] for x in av_s) / av_k, 4) if av_k else None,
             "completeness": round(sum(x["completeness"] * x["kwp"] for x in sites) / kwp, 3) if kwp else 0.0,
             "days": (last - start).days + 1 if last >= start else 0, "days_in_month": (end - start).days + 1,
             "msa_availability": None if AV.portfolio(msa_acc) is None else round(AV.portfolio(msa_acc), 5),
@@ -288,6 +298,8 @@ def build(c, rg, month: str, today: dt.date, now_utc_dt: Optional[dt.datetime] =
     # alarms and O&M log
     log = []
     for a in c.execute("SELECT * FROM alarms WHERE detected_utc>=? AND detected_utc<? ORDER BY detected_utc", (s_u, e_u)):
+        if M.real() and a["sample"]:
+            continue                                                        # v427: no simulated line in a measured report
         log.append({"ts": a["detected_utc"], "site": a["site_code"], "type": "alarm", "severity": a["severity"],
                     "text": f"{a['kind']}: {a['detail']}", "triage": a["triage"], "cleared": a["cleared_utc"], "sample": a["sample"]})
     for e in c.execute("SELECT e.*, t.number, t.site_code, t.kind AS tkind FROM ticket_events e JOIN tickets t ON t.id=e.ticket_id "

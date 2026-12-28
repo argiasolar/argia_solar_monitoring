@@ -34,7 +34,9 @@ trap 'rm -f "$OUT/.argia_mont_$stamp.tmp" "$OUT/.prologis_$stamp.tmp" "$OUT"/*.a
 find "$OUT" -maxdepth 1 -type f -name '.*.tmp' -mmin +60 -print -delete | sed "s|^|$(date -Is) removed leftover |"
 # v365: the Prologis lighting documents (4.5 GB, copies of the project files kept on Tomasz's
 # laptop and Drive) are not archived every night: the archive went from 8 MB to 3.9 GB
-PL_EXCLUDES=(--exclude=./lighting/docs)
+# v427: hark.db (the plants' readings) is left out too: it changes every 20 minutes and is read again from Hark
+# with prologis_hark.py --backfill
+PL_EXCLUDES=(--exclude=./lighting/docs --exclude='./hark.db*')
 ENCRYPT=0
 if [ -s "$RECIPIENTS" ]; then
   if command -v age >/dev/null; then ENCRYPT=1

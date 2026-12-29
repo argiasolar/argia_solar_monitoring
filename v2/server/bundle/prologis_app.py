@@ -51,6 +51,8 @@ logo) lives only under /opt/argia/prologis on the server.
     python3 prologis_app.py --seed-program FILE [--apply]  load the program file (dry run without --apply)
     python3 prologis_app.py --seed-parts FILE    add missing spare parts and minimums (never overwrites)
     python3 prologis_app.py --alarm-run [ISO]    one alarm engine pass (the 5-minute timer; ISO = MX time, tests)
+    python3 prologis_app.py --perf-mail [DAY]    write and send the daily performance e-mail of one day now (v428)
+    python3 prologis_app.py --mail-setting KEY VALUE   mail_mode, desk_emails, mail_only_to or perf_mail (v428)
     python3 prologis_app.py --scan-uploads       malware-scan the pending uploads (the 5-minute timer, v324)
 """
 from __future__ import annotations
@@ -2883,6 +2885,9 @@ def _alarm_tabs(on: str, tt, n: Dict[str, int]) -> str:
 
 
 def _mode_banner(c, tt) -> str:
+    lock = AL.setting(c, "mail_only_to")
+    if lock and AL.setting(c, "mail_mode") == "live":     # v428
+        return f'<div class="flash">{tt("E-mail: TEST PHASE - every message goes only to", "Correo: FASE DE PRUEBA - cada mensaje va solo a")} {UI.e(lock)}.</div>'
     if AL.setting(c, "mail_mode") == "live":
         return f'<div class="flash">{tt("E-mail: LIVE - critical alarms are mailed at once, the digest at 07:30. Alarms from SAMPLE data are never mailed.", "Correo: EN VIVO - las alarmas críticas se envían al momento, el resumen a las 07:30. Las alarmas de datos de MUESTRA nunca se envían.")}</div>'
     return f'<div class="flash err">{tt("E-mail: DRY-RUN - every message is written to the outbox and shown here, nothing is sent, until an ARGIA administrator switches it to live below.", "Correo: PRUEBA - cada mensaje se escribe en la bandeja de salida y se muestra aquí, no se envía nada, hasta que un administrador de ARGIA lo pase a vivo abajo.")}</div>'
@@ -2959,6 +2964,10 @@ def alarms_page(msg: str = "", err: bool = False):
         sett = (f'<div class="card form" style="margin-top:16px"><h2>{tt("Alarm mail settings", "Configuración de correos de alarmas")}</h2><form method="post" action="/alarms/settings">{csrf_field()}'
                 f'<label>{tt("ARGIA desk addresses (critical alarms at any hour and the daily digest)", "Direcciones de la mesa ARGIA (alarmas críticas a cualquier hora y el resumen diario)")}</label>'
                 f'<input name="desk_emails" value="{UI.e(AL.setting(c, "desk_emails"))}" placeholder="monitoring@argia.com.mx">'
+                f'<label>{tt("Only to (while filled in, every e-mail of the platform goes to this address and to nobody else)", "Solo a (mientras tenga valor, todo correo de la plataforma va a esta dirección y a nadie más)")}</label>'
+                f'<input name="mail_only_to" value="{UI.e(AL.setting(c, "mail_only_to"))}">'
+                f'<label>{tt("Daily performance e-mail (07:30, about the day before)", "Correo diario de desempeño (07:30, sobre el día anterior)")}</label>'
+                f'<select name="perf_mail"><option value="">{tt("off", "apagado")}</option><option value="on" {"selected" if AL.setting(c, "perf_mail") == "on" else ""}>{tt("on", "encendido")}</option></select>'
                 f'<label>{tt("Mode", "Modo")}</label><select name="mail_mode">{mo}</select>'
                 f'<div style="margin-top:10px"><button class="btn sm">{tt("Save", "Guardar")}</button></div></form></div>')
     kp = (f'<div class="grid g3">'
@@ -3002,6 +3011,9 @@ def alarm_settings():
     c = db()
     try:
         AL.set_setting(c, "desk_emails", request.form.get("desk_emails", ""), g.user["username"], ip())
+        for k in ("mail_only_to", "perf_mail"):
+            if k in request.form:
+                AL.set_setting(c, k, request.form[k].strip(), g.user["username"], ip())
         AL.set_setting(c, "mail_mode", request.form.get("mail_mode", "dry_run"), g.user["username"], ip())
     except ValueError as ex:
         return alarms_page(f"Not saved: {ex}", True)
@@ -7040,6 +7052,39 @@ def main(argv: List[str]) -> int:
         r = AL.run(c, reg(), now, cfg=cfg)
         print(f"alarm run {now:%Y-%m-%d %H:%M} MX: " + ", ".join(f"{k}={v}" for k, v in r.items())
               + f" (mail mode {AL.setting(c, 'mail_mode')}{'' if cfg or AL.setting(c, 'mail_mode') != 'live' else ', NO SMTP CONFIG'})")
+        return 0
+    if len(argv) >= 2 and argv[1] == "--perf-mail":
+        # v428: write one day's performance e-mail to the outbox now and send it (live mode): --perf-mail [YYYY-MM-DD]
+        from argia.prologis import perfmail as PFM
+        c = S.connect()
+        metering_source()
+        if not M.real():
+            print("refused: this instance has no measured data")
+            return 1
+        day = dt.date.fromisoformat(argv[2]) if len(argv) >= 3 else now_mx().date() - dt.timedelta(days=1)
+        d = PFM.build(reg(), day, now_mx())
+        lock = ", ".join(AL.only_to(c, []))
+        base = "https://prologis.argia.com.mx"
+        AL.queue(c, "performance", day.isoformat(), PFM.subject(d), PFM.text(d, base, lock), AL.recipients(c, "desk"), False, PFM.page(d, base, lock))
+        cfg = None
+        if AL.setting(c, "mail_mode") == "live":
+            from argia.alerts import emailer
+            cfg = emailer.load_smtp()
+        ok, bad = AL.deliver(c, cfg)
+        print(f"{PFM.subject(d)}\nsent {ok}, failed {bad}, mode {AL.setting(c, 'mail_mode')}")
+        return 1 if bad else 0
+    if len(argv) >= 4 and argv[1] == "--mail-setting":
+        # v428: --mail-setting KEY VALUE (mail_mode, desk_emails, mail_only_to, perf_mail), checked and audited as on the page
+        if argv[2] not in ("mail_mode", "desk_emails", "mail_only_to", "perf_mail"):
+            print("unknown setting")
+            return 2
+        c = S.connect()
+        try:
+            AL.set_setting(c, argv[2], argv[3], "console")
+        except ValueError as ex:
+            print(f"not saved: {ex}")
+            return 1
+        print(f"{argv[2]} = {AL.setting(c, argv[2])!r}")
         return 0
     if len(argv) >= 2 and argv[1] == "--end-demo":
         return _cli_end_demo("--apply" in argv)

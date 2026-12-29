@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -64,6 +65,8 @@ CREATE TABLE IF NOT EXISTS daily_review (
 """
 DEFAULTS = {"mail_mode": "dry_run", "desk_emails": "", "review_start": "", "last_digest_day": "",
             "availability_guarantee": "0.98",        # v322: Tomasz 9 Oct - 98 % (proposal; MSA text inconsistent)
+            "mail_only_to": "",                      # v428: while set, EVERY message of the platform goes to this address alone
+            "perf_mail": "", "last_perf_day": "",    # v428: the daily performance e-mail, 'on' or ''
             "privacy_url": ""}                       # v324: the privacy notice on argia.com.mx (footer link when set)
 MAIL_MODES = ("dry_run", "live")
 MAIL_PREFS = [("", "No alarm e-mails", "Sin correos de alarmas"),
@@ -98,6 +101,8 @@ def ensure(c: sqlite3.Connection) -> None:
     have = {r[1] for r in c.execute("PRAGMA table_info(users)")}
     if have and "alarm_mail" not in have:
         c.execute("ALTER TABLE users ADD COLUMN alarm_mail TEXT NOT NULL DEFAULT ''")
+    if "html" not in {r[1] for r in c.execute("PRAGMA table_info(outbox)")}:
+        c.execute("ALTER TABLE outbox ADD COLUMN html TEXT NOT NULL DEFAULT ''")
     for k, v in DEFAULTS.items():
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?,?)", (k, v))
     c.commit()
@@ -136,8 +141,10 @@ def set_setting(c, key: str, value: str, by: str, ip: str = "") -> None:
         raise ValueError("unknown setting")
     if key == "mail_mode" and value not in MAIL_MODES:
         raise ValueError("mode must be dry_run or live")
-    if key == "desk_emails":
+    if key in ("desk_emails", "mail_only_to"):
         value = ", ".join(parse_emails(value))
+    if key == "perf_mail" and value not in ("", "on"):
+        raise ValueError("the daily performance e-mail is 'on' or empty")
     if key == "review_start" and value:
         dt.date.fromisoformat(value)
     if key == "privacy_url" and value:
@@ -155,7 +162,7 @@ def set_setting(c, key: str, value: str, by: str, ip: str = "") -> None:
     old = setting(c, key)
     c.execute("INSERT OR REPLACE INTO settings (key, value, updated_by, updated_utc) VALUES (?,?,?,?)", (key, value, by, now_utc()))
     c.commit()
-    if key != "last_digest_day":
+    if key not in ("last_digest_day", "last_perf_day"):
         _audit(c, by, ip, "setting", key, f"{old!r} -> {value!r}")
 
 
@@ -495,11 +502,14 @@ def triage(c, a: sqlite3.Row, action: str, by: str, note: str = "", ticket_numbe
 def recipients(c, level: str) -> List[str]:
     """The ARGIA desk plus every enabled user who opted in: level
     'critical' -> users with 'critical' or 'all'; 'digest' -> 'all';
-    'owner' (a denied warranty claim) -> Prologis managers who opted in."""
+    'owner' (a denied warranty claim) -> Prologis managers who opted in;
+    'desk' -> the ARGIA desk alone (the daily performance e-mail, until Prologis readers are chosen)."""
     try:
         out = parse_emails(setting(c, "desk_emails"))
     except ValueError:
         out = []
+    if level == "desk":
+        return out
     if level == "critical":
         q = "SELECT email FROM users WHERE disabled=0 AND alarm_mail IN ('critical','all') AND email<>''"
     elif level == "digest":
@@ -513,16 +523,37 @@ def recipients(c, level: str) -> List[str]:
     return out
 
 
-def queue(c, kind: str, ref: str, subject: str, body: str, to: Sequence[str], sample: bool) -> int:
+def only_to(c, to: Sequence[str]) -> List[str]:
+    """v428: while ``mail_only_to`` is set nobody else gets a message, whoever it was meant for (Tomasz, 28 Dec 2026:
+    "email only to me"). A broken value stops the mail, it never opens it to the others."""
+    lock = setting(c, "mail_only_to").strip()
+    if not lock:
+        return list(to)
+    try:
+        return parse_emails(lock)
+    except ValueError:
+        return []
+
+
+def queue(c, kind: str, ref: str, subject: str, body: str, to: Sequence[str], sample: bool, html: str = "") -> int:
     """Write one message to the outbox. Its status says what happens to it:
     'no_recipient', 'sample' (never mailed), 'dry_run' (mode), or
     'pending' (live: deliver() sends it)."""
     mode = setting(c, "mail_mode")
+    to = only_to(c, to)
     status = "no_recipient" if not to else ("sample" if sample else ("pending" if mode == "live" else "dry_run"))
-    r = c.execute("INSERT INTO outbox (created_utc, kind, ref, to_addrs, subject, body, status, sample) VALUES (?,?,?,?,?,?,?,?)",
-                  (now_utc(), kind, ref, ", ".join(to), subject[:300], body[:20000], status, 1 if sample else 0))
+    r = c.execute("INSERT INTO outbox (created_utc, kind, ref, to_addrs, subject, body, status, sample, html) VALUES (?,?,?,?,?,?,?,?,?)",
+                  (now_utc(), kind, ref, ", ".join(to), subject[:300], body[:20000], status, 1 if sample else 0, html))
     c.commit()
     return int(r.lastrowid)
+
+
+def _logo_png() -> bytes:
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "report", "assets", "argia_logo.png"), "rb") as fh:
+            return fh.read()
+    except OSError:
+        return b""
 
 
 def deliver(c, cfg: Optional[Dict[str, str]], send=None) -> Tuple[int, int]:
@@ -534,8 +565,19 @@ def deliver(c, cfg: Optional[Dict[str, str]], send=None) -> Tuple[int, int]:
     send = send or emailer.send
     ok = bad = 0
     for m in c.execute("SELECT * FROM outbox WHERE status='pending' ORDER BY id").fetchall():
-        msg = emailer.build_email(m["subject"], m["body"], cfg.get("SMTP_FROM") or cfg["SMTP_USER"],
-                                  [x.strip() for x in m["to_addrs"].split(",") if x.strip()])
+        to = only_to(c, [x.strip() for x in m["to_addrs"].split(",") if x.strip()])     # also what was queued before the lock
+        if not to:
+            c.execute("UPDATE outbox SET status='no_recipient' WHERE id=?", (m["id"],))
+            c.commit()
+            continue
+        if ", ".join(to) != m["to_addrs"]:
+            c.execute("UPDATE outbox SET to_addrs=? WHERE id=?", (", ".join(to), m["id"]))
+        sender = cfg.get("SMTP_FROM") or cfg["SMTP_USER"]
+        if m["html"]:
+            logo = _logo_png()
+            msg = emailer.build_html_email(m["subject"], m["body"], m["html"], sender, to, images={"argialogo": (logo, "png")} if logo else None)
+        else:
+            msg = emailer.build_email(m["subject"], m["body"], sender, to)
         if send(msg, cfg):
             c.execute("UPDATE outbox SET status='sent', sent_utc=? WHERE id=?", (now_utc(), m["id"]))
             ok += 1
@@ -605,7 +647,7 @@ def digest(c, rg, now_local: dt.datetime, base_url: str) -> Tuple[str, str, bool
         lines.append(f"- {a['severity'].upper():8} {_kind_label(a['kind'])} - {s.name if s else a['site_code']}"
                      f" since {to_local(a['detected_utc']):%d %b %H:%M}"
                      + (" - TRIAGE OVERDUE" if st == "breached" else (" - to triage" if st == "running" else ""))
-                     + (" [SAMPLE]" if a["sample"] else ""))
+                     + (" [SAMPLE]" if a["sample"] else (f"\n           {a['detail'][:300]}" if M.real() else "")))
     yday = now_local.date() - dt.timedelta(days=1)
     rv = review_status(c, now_local.date(), days=7)
     missing = [d for d, st in rv if st == "missing"]
@@ -710,6 +752,13 @@ def run(c, rg, now_local: dt.datetime, base_url: str = "https://prologis.argia.c
         queue(c, "digest", today, subj, body, recipients(c, "digest"), sample)
         set_setting(c, "last_digest_day", today, "system")
         digest_sent = 1
+    if M.real() and setting(c, "perf_mail") == "on" and now_local.time() >= DIGEST_AT and setting(c, "last_perf_day") != today:
+        from argia.prologis import perfmail as PM
+        d = PM.build(rg, now_local.date() - dt.timedelta(days=1), now_local)
+        lock = ", ".join(only_to(c, []))
+        queue(c, "performance", today, PM.subject(d), PM.text(d, base_url, lock), recipients(c, "desk"), False, PM.page(d, base_url, lock))
+        set_setting(c, "last_perf_day", today, "system")
+        digest_sent += 1
     sent, failed = deliver(c, cfg, send)
     return {"sites": len(op), "opened": len(res.opened), "escalated": len(res.escalated), "cleared": len(res.cleared),
             "queued": queued + digest_sent, "sent": sent, "failed": failed}

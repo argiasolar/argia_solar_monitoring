@@ -144,7 +144,8 @@ label.site input,label.ck input{width:auto}
 .est .big{font-size:22px;font-weight:800;color:var(--deep)}
 table.t tr.lv-city td{background:#e9f3f1;border-top:2px solid #cfe2df}table.t tr.lv-park td{background:#f6faf9}table.t tr.sum td{background:var(--deep);color:#fff;font-weight:700;border-bottom:0}table.t tr.here td{background:#fdf7e3}.ptg{border:0;background:none;cursor:pointer;font:inherit;color:var(--muted);padding:0 6px 0 0;width:20px}.pnav{margin:0 0 12px}
 .pcurve{position:relative;cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none}.pcurve svg{display:block}.pc-tip{position:absolute;top:4%;pointer-events:none;background:#14211f;color:#fff;border-radius:10px;padding:8px 14px;min-width:96px;white-space:nowrap}.pc-tip[hidden]{display:none}
-.pc-t,.pc-n{font-size:12.5px}.pc-v{font-size:20px;font-weight:700;line-height:1.3}
+.pc-t,.pc-n{font-size:12.5px}.pc-v{font-size:20px;font-weight:700;line-height:1.3}.pc-x{display:flex;justify-content:space-between;gap:16px;font-size:12.5px;margin-top:3px}
+.psum{display:flex;flex-wrap:wrap;gap:2px 18px;align-items:baseline;margin:0 0 8px;font-size:13px}.psum b{font-size:18px;color:var(--deep)}.pkey{display:inline-block;width:22px;border-top:2px dashed var(--deep);opacity:.7;vertical-align:middle;margin-right:6px}
 .wrow{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;margin-top:16px}.wrow>.card{flex:1 1 410px;min-width:0;margin:0;overflow-x:auto}.wrow>#weather{flex:999 1 640px}
 table.wtree th[scope=row]{font-size:inherit;font-weight:400;letter-spacing:0;color:var(--ink);white-space:normal;padding-top:2px;padding-bottom:2px}table.wtree tr[data-p]:hover>*{background:#f6faf9}table.wtree td{vertical-align:middle}table.wtree th[scope=row]{min-width:236px}table.wtree td,table.wtree th.n{padding-left:5px;padding-right:5px}.wtree .wsite{padding-left:48px}
 .wtg{display:flex;align-items:center;gap:10px;min-height:44px;width:100%;border:0;background:none;padding:0;font:inherit;font-weight:700;color:var(--ink);text-align:left;cursor:pointer}.wtg.w-park{padding-left:24px;font-weight:600}
@@ -222,6 +223,7 @@ var P=JSON.parse(C.dataset.p),W=+C.dataset.w,S=C.querySelector('svg'),G=C.queryS
 function show(k){i=Math.max(0,Math.min(P.length-1,k));var p=P[i],none=p[3]===null,f=p[1]/W,txt=none?C.dataset.none:p[3].toLocaleString('en-US',{maximumFractionDigits:p[3]<100?1:0})+' '+C.dataset.unit;
 G.style.display='';L.setAttribute('x1',p[1]);L.setAttribute('x2',p[1]);D.style.display=none?'none':'';if(!none){D.setAttribute('cx',p[1]);D.setAttribute('cy',p[2]);}
 B.hidden=false;B.querySelector('.pc-t').textContent=p[0];B.querySelector('.pc-v').textContent=txt;B.style.left=(f*100)+'%';B.style.transform='translateX('+(f<.5?'14px':'calc(-100% - 14px)')+')';
+B.querySelectorAll('.pc-x').forEach(function(x,k){var s=p[4+k];x.lastElementChild.textContent=s;txt+=', '+x.firstElementChild.textContent+' '+s;});
 C.setAttribute('aria-valuenow',i);C.setAttribute('aria-valuetext',p[0]+', '+txt);}
 function hide(){G.style.display='none';B.hidden=true;}
 function at(e){var r=S.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W,b=0;P.forEach(function(p,k){if(Math.abs(p[1]-x)<Math.abs(P[b][1]-x))b=k;});show(b);}
@@ -230,12 +232,14 @@ C.addEventListener('focus',function(){if(B.hidden)show(i);});C.addEventListener(
 C.addEventListener('keydown',function(e){var d={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];if(!d)return;e.preventDefault();show(i+d);});});})();</script>"""
 
 
-def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence[Tuple[str, float]] = (),
-               w: int = 760, h: int = 220, unit: str = "kW", color: str = TEAL, tip: Optional[Tuple[str, str, str]] = None) -> str:
+def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence[Tuple[str, Optional[float]]] = (),
+               w: int = 760, h: int = 220, unit: str = "kW", color: str = TEAL, tip: Optional[Tuple[str, str, str]] = None,
+               more: Sequence[Tuple[str, Sequence[str]]] = ()) -> str:
     """Today's power curve: filled area (gaps stay gaps), dashed expected. ``tip`` = (name of the value, "no data", name of
-    the time axis) adds the box that follows the mouse, finger or arrow keys and reads the power of that moment."""
+    the time axis) adds the box that follows the mouse, finger or arrow keys and reads the power of that moment;
+    ``more`` = further lines of that box: (name, one ready text per point of the series)."""
     pts = [(t, v) for t, v in series]
-    allv = [v for _, v in pts if v is not None] + [v for _, v in expected]
+    allv = [v for _, v in pts if v is not None] + [v for _, v in expected if v is not None]
     if not pts or not allv:
         return '<div class="muted small">-</div>'
     times = sorted({t for t, _ in pts} | {t for t, _ in expected})
@@ -277,8 +281,10 @@ def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence
         d = "M" + " L".join(f"{a:.1f},{b:.1f}" for a, b in s)
         body.append(f'<path d="{d} L{s[-1][0]:.1f},{base:.1f} L{s[0][0]:.1f},{base:.1f} Z" fill="url(#{gid})"/>'
                     f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2.2" stroke-linejoin="round"/>')
-    if expected:
-        d = "M" + " L".join(f"{x(tt):.1f},{y(v):.1f}" for tt, v in expected)
+    if any(v is not None for _, v in expected):
+        d, pen = "", "M"
+        for tt, v in expected:                                   # a gap in the data stays a gap here too
+            d, pen = (d, "M") if v is None else (f"{d}{pen}{x(tt):.1f},{y(v):.1f}", " L")
         body.append(f'<path d="{d}" fill="none" stroke="{DEEP}" stroke-width="1.3" stroke-dasharray="4 4" opacity=".7"/>')
     if segs:
         lx, ly = segs[-1][-1]
@@ -290,10 +296,12 @@ def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence
     svg = f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="power curve">{"".join(body)}</svg>'
     if not tip:
         return svg
-    data = json.dumps([[tt, round(x(tt), 1), None if v is None else round(y(v), 1), None if v is None else round(v, 1)] for tt, v in pts])
+    data = json.dumps([[tt, round(x(tt), 1), None if v is None else round(y(v), 1), None if v is None else round(v, 1), *(m[1][i] for m in more)]
+                       for i, (tt, v) in enumerate(pts)])
+    lines = "".join(f'<div class="pc-x"><span>{e(name)}</span><b></b></div>' for name, _ in more)
     return (f'<div class="pcurve" tabindex="0" role="slider" aria-label="{e(tip[2])}" aria-valuemin="0" aria-valuemax="{len(pts) - 1}" aria-valuenow="{len(pts) - 1}" '
             f'data-w="{w}" data-unit="{e(unit)}" data-none="{e(tip[1])}" data-p="{e(data)}">{svg}'
-            f'<div class="pc-tip" hidden><div class="pc-t"></div><div class="pc-v"></div><div class="pc-n">{e(tip[0])}</div></div></div>{CURVE_JS}')
+            f'<div class="pc-tip" hidden><div class="pc-t"></div><div class="pc-v"></div><div class="pc-n">{e(tip[0])}</div>{lines}</div></div>{CURVE_JS}')
 
 
 def bar_chart(bars: Sequence[Tuple[str, float, Optional[float]]], w: int = 760, h: int = 200,

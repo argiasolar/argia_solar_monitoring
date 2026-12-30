@@ -378,6 +378,61 @@ class Measured:
         end = max(0, min(H.SLOTS, (cut - H.day_start(day)) // H.SLOT))
         return [(H.slot_hhmm(i), None if tot[i] is None else round(tot[i], 1)) for i in range(end) if "05:30" <= H.slot_hhmm(i) <= "20:00"]
 
+    def portfolio_today(self, sites: Sequence, day: dt.date, sun_sites: Sequence, city, skip: Sequence[str] = ()) -> Dict:
+        """The day of ``sites`` slot by slot: [(HH:MM, kW, kWh so far, expected kW)], and the plants that can be compared.
+
+        Expected = the measured sun x the whole plant's kWp x PR_TARGET: every inverter counts, producing or not, sending
+        data or not (Roberto, 30 Dec 2026), so a plant that goes silent is still expected to produce. Where the plant's own
+        sun is missing it takes the average of its city (``city(site)``, over ``sun_sites``). Not compared: a plant that is
+        not in Hark, one without any sun in its city, one in ``skip`` or with a limited output. In the expected curve these
+        stand at their real power, so the distance between the two curves is only what the compared plants miss."""
+        every = {s.code: s for s in [*sun_sites, *sites]}
+        if not every:
+            return {"slots": [], "kwh": 0.0, "expected_kwh": 0.0, "kwp": 0.0, "compared": 0, "estimated": 0}
+        c = self._c()
+        try:
+            rows = {r["code"]: r for r in c.execute(
+                f"SELECT code, kwh, irr, irr_check, limited, inverters, series FROM pl_day WHERE day=? AND code IN ({','.join('?' * len(every))})", (day.isoformat(), *every))}
+        finally:
+            c.close()
+        ser = {k: json.loads(zlib.decompress(r["series"])) for k, r in rows.items() if r["series"]}
+        good = {k for k in ser if rows[k]["irr"] is not None and not rows[k]["irr_check"]}
+        town: Dict[str, List[Optional[float]]] = {}
+        for ct in {city(s) for s in sites}:
+            of = [ser[k][1] for k in good if city(every[k]) == ct]
+            town[ct] = [_avg([v[i] for v in of if v[i] is not None]) for i in range(H.SLOTS)]
+        at = {H.slot_hhmm(i): i for i in range(H.SLOTS)}
+        line = self.portfolio_series([s.code for s in sites], day)
+        end = at[line[-1][0]] + 1 if line else 0
+        exp: List[Optional[float]] = [None] * H.SLOTS                 # the compared plants' expected power
+        rest, cum = [0.0] * H.SLOTS, [0.0] * H.SLOTS
+        real = want = kwp = 0.0
+        compared = estimated = 0
+        for s in sites:
+            if s.code not in ser:
+                continue
+            kw, avg = ser[s.code][0], town[city(s)]
+            sun = [a if a is not None else b for a, b in zip(ser[s.code][1], avg)] if s.code in good else avg
+            # the counter's energy of the day, spread as the power went: its end is the "energy today" of the page
+            whole = sum(max(0.0, v) for v in kw if v is not None)
+            f = (rows[s.code]["kwh"] or 0.0) / whole if whole > 0 else 0.0
+            run, hit = 0.0, False
+            judge = bool(s.kwp) and json.loads(rows[s.code]["inverters"] or "[]") and s.code not in skip and (rows[s.code]["limited"] or 0.0) < LIMITED_DAY
+            for i, v in enumerate(kw[:end]):
+                step = f * max(0.0, v or 0.0)
+                run += step
+                cum[i] += run
+                if judge and sun[i] is not None:
+                    e = s.kwp * M.PR_TARGET * max(0.0, sun[i]) / 1000.0
+                    exp[i] = (exp[i] or 0.0) + e
+                    real, want, hit = real + step, want + e / 12.0, True
+                else:
+                    rest[i] += v or 0.0
+            compared, estimated = compared + hit, estimated + (hit and s.code not in good)
+            kwp += s.kwp if hit else 0.0
+        slots = [(t, v, round(cum[at[t]], 1), None if exp[at[t]] is None else round(exp[at[t]] + rest[at[t]], 1)) for t, v in line]
+        return {"slots": slots, "kwh": round(real, 1), "expected_kwh": round(want, 1), "kwp": kwp, "compared": compared, "estimated": estimated}
+
     def inverters(self, code: str, day: dt.date) -> List[Dict]:
         c = self._c()
         try:

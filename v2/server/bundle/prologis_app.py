@@ -947,9 +947,7 @@ def weather_card(rg, lv, now, tt) -> str:
 
     def energy(sites) -> str:
         v = [lv[s.code].kwh_today for s in sites if (lv[s.code].now or {}).get("has_today")]
-        if not v:
-            return '<td class="n muted">–</td>'
-        return f'<td class="n nw">{UI.num(sum(v) / 1000, 2)} MWh</td>' if sum(v) >= 1000 else f'<td class="n nw">{UI.num(sum(v), 0)} kWh</td>'
+        return f'<td class="n nw">{kwh_text(sum(v))}</td>' if v else '<td class="n muted">–</td>'
 
     rows, city = "", {}
     for _depth, n in PL.lines(PL.Places(rg.operating).root, skip=("building",)):
@@ -1266,6 +1264,44 @@ def why_card(s: R.Site, v: Optional[DG.Verdict], tt) -> str:
 ALERTS_SHOWN = 5
 
 
+def kwh_text(v: float) -> str:
+    return f"{UI.num(v / 1000, 2)} MWh" if v >= 1000 else f"{UI.num(v, 0)} kWh"
+
+
+def silent_text(rg: R.Registry, lv: Dict[str, M.LiveState], tt) -> str:
+    """How many plants, and inverters of the other plants, send nothing now: they pull the percentage down."""
+    np_ = sum(1 for s in rg.operating if lv[s.code].status == "comm_loss")
+    ni = sum(len((lv[s.code].now or {}).get("silent") or ()) for s in rg.operating if lv[s.code].status != "comm_loss")
+    parts = ([f'{np_} {tt("plant", "planta") if np_ == 1 else tt("plants", "plantas")}'] if np_ else []) \
+        + ([f'{ni} {tt("inverter", "inversor") if ni == 1 else tt("inverters", "inversores")}'] if ni else [])
+    return f'{tt(" and ", " y ").join(parts)} {tt("not sending data", "sin enviar datos")}' if parts else ""
+
+
+def power_card_parts(rg: R.Registry, full: R.Registry, rows: List[Dict], lv: Dict[str, M.LiveState], now: dt.datetime, tt) -> Tuple[str, str]:
+    """(the energy line above the curve, the curve) for measured plants. What the sun would have given is for ARGIA only:
+    PR_TARGET is the same for every plant until the designs are loaded, and a shortfall is a fault detail (view_state)."""
+    pl = PL.Places(full.sites)
+    d = M.provider().portfolio_today(rg.operating, now.date(), full.operating, pl.city, skip=[r["code"] for r in rows if r.get("lim")])
+    sl, mine = d["slots"], argia_user()
+    more = [(tt("Energy so far", "Energía acumulada"), [kwh_text(x[2]) for x in sl])]
+    line = [(x[0], x[3]) for x in sl] if mine and d["compared"] else []
+    if line:
+        more.insert(0, (tt("Expected", "Esperado"), ["-" if v is None else f"{UI.num(v, 1 if v < 100 else 0)} kW" for _, v in line]))
+    curve = UI.area_chart([(x[0], x[1]) for x in sl], line, unit="kW", tip=curve_tip(tt), more=more)
+    got = [r for r in rows if r["op"] and r.get("today")]
+    out = f'<span><b>{kwh_text(M.selection_kpis(rows)["kwh_today"]) if got else "-"}</b> {tt("produced so far", "producidos hasta ahora")}</span>'
+    if line:
+        # a percentage needs some sun first: the same 0.2 kWh/m2 a day needs for its PR
+        pct = f'{100 * d["kwh"] / d["expected_kwh"]:.0f}%' if d["expected_kwh"] > 0.2 * M.PR_TARGET * d["kwp"] else "-"
+        est = f', {d["estimated"]} {tt("with the city average sun (≈)", "con el sol promedio de la ciudad (≈)")}' if d["estimated"] else ""
+        quiet = silent_text(rg, lv, tt)
+        quiet = f' · <span class="wbad">{quiet}</span>' if quiet else ""
+        out += (f'<span><b>{pct}</b> {tt("of expected", "de lo esperado")} <span class="muted">({kwh_text(d["kwh"])} {tt("of", "de")} {kwh_text(d["expected_kwh"])}; '
+                f'{d["compared"]} {tt("of", "de")} {len(rg.operating)} {tt("plants compared", "plantas comparadas")}{est})</span>{quiet}</span>'
+                f'<span class="small muted"><i class="pkey"></i>{tt("expected from the measured sun", "esperado según el sol medido")} · {tt("ARGIA only", "solo ARGIA")}</span>')
+    return f'<div class="psum">{out}</div>', curve
+
+
 def curve_tip(tt) -> Tuple[str, str, str]:
     """The words of the box that reads the power curve under the mouse."""
     return tt("Power", "Potencia"), tt("No data", "Sin datos"), tt("Time of day", "Hora del día")
@@ -1310,15 +1346,17 @@ def home():
         r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(rg.operating))
         for hhmm, v in r.series:
             agg[hhmm] = agg.get(hhmm, 0.0) + (v or 0.0)
-        full = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), index=i, n_sites=len(rg.operating))
-        for (hhmm, _kw), (_h2, _v, ghi) in zip(full.series, M._profile(s.code, s.lat, s.lon, s.kwp, now.date())):
+        whole = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), index=i, n_sites=len(rg.operating))
+        for (hhmm, _kw), (_h2, _v, ghi) in zip(whole.series, M._profile(s.code, s.lat, s.lon, s.kwp, now.date())):
             exp[hhmm] = exp.get(hhmm, 0.0) + s.kwp * M.PR_TARGET * (M.clear_sky_ghi(M.sun_elevation(s.lat, s.lon, dt.datetime.combine(now.date(), dt.time(int(hhmm[:2]), int(hhmm[3:]))))) / 1000) * 0.92
-    curve = UI.area_chart(M.provider().portfolio_series([s.code for s in rg.operating], now.date()) if M.real() else sorted(agg.items()),
-                          sorted(exp.items())[::3], unit="kW", tip=curve_tip(tt))
     real, mine = M.real(), argia_user()
+    if real:
+        energy, curve = power_card_parts(rg, full, rows, lv, now, tt)
+    else:
+        curve = UI.area_chart(sorted(agg.items()), sorted(exp.items())[::3], unit="kW", tip=curve_tip(tt))
     alerts_card = f"""<div class="card"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div>"""
     if real:
-        second = (f'<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{curve}{source_note(tt)}</div>'
+        second = (f'<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{energy}{curve}{source_note(tt)}</div>'
                   + state_card(rg, lv, tt) + "</div>" + perf_table(node, rows, lv, vv, tt)
                   + (f'<div class="wrow">{weather_card(rg, lv, now, tt)}{alerts_card}</div>' if mine else f'<div style="margin-top:16px">{weather_card(rg, lv, now, tt)}</div>'))
     else:

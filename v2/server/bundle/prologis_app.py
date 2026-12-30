@@ -889,37 +889,104 @@ def greeting(hour: int, tt) -> str:
 WEATHER_FRESH_S = 3 * 3600
 
 
-def weather_by_market(rg: R.Registry, lv: Dict[str, M.LiveState], now: dt.datetime) -> List[Dict]:
-    """One line per city: the average of its plants' weather stations and sun sensors."""
+WX = ("temp", "sun_now", "sun", "wind", "humidity")
+
+
+def weather_of(x: M.LiveState, now: dt.datetime) -> Dict:
+    """What one plant's own sensors say: a value per key of WX (None: no usable reading), and the state of its weather sensor."""
+    n = x.now or {}
     ts = (now - M.MX_OFFSET).replace(tzinfo=dt.timezone.utc).timestamp()
-    by: Dict[str, Dict[str, List[float]]] = {}
-    pl = PL.Places(rg.sites)
-    for s in rg.operating:
-        n = lv[s.code].now
-        if not n:
-            continue
-        b = by.setdefault(pl.city(s), {"temp": [], "humidity": [], "wind": [], "sun": [], "sun_now": [], "n": []})
-        if n["weather_ts"] and ts - n["weather_ts"] <= WEATHER_FRESH_S:
-            for k in ("temp", "humidity", "wind"):
-                if n[k] is not None:
-                    b[k].append(n[k])
-            b["n"].append(1)
-        if n["sun_today"]:
-            b["sun"].append(n["sun_today"])
-        if n["irr"] is not None and n["age_min"] is not None and n["age_min"] <= 60:
-            b["sun_now"].append(n["irr"])
-    av = lambda v: sum(v) / len(v) if v else None                      # noqa: E731
-    return [{"market": m, "stations": len(b["n"]), **{k: av(b[k]) for k in ("temp", "humidity", "wind", "sun", "sun_now")}}
-            for m, b in sorted(by.items()) if any(b[k] for k in ("temp", "sun", "sun_now"))]
+    fresh = bool(n.get("weather_ts")) and ts - n["weather_ts"] <= WEATHER_FRESH_S
+    v = {k: n.get(k) if fresh else None for k in ("temp", "wind", "humidity")}
+    v["sun"] = n.get("sun_today") or None
+    v["sun_now"] = n.get("irr") if n.get("age_min") is not None and n["age_min"] <= 60 else None
+    return {**v, "fresh": fresh, "stale": bool(n.get("weather_ts")) and not fresh}
+
+
+def weather_mean(ws: List[Dict]) -> Dict[str, Optional[float]]:
+    out = {}
+    for k in WX:
+        v = [w[k] for w in ws if w[k] is not None]
+        out[k] = sum(v) / len(v) if v else None
+    return out
+
+
+WX_JS = """<script>(function(){var T=document.getElementById('wtree'),A=document.getElementById('wtall');if(!T||!A)return;
+var B=[].slice.call(T.querySelectorAll('.wtg')),K='pl_wtree',open=null;try{open=JSON.parse(sessionStorage.getItem(K));}catch(e){}
+if(!Array.isArray(open))open=B.length?[B[0].dataset.k]:[];
+function draw(){var shut=[];B.forEach(function(b){var o=open.indexOf(b.dataset.k)>=0;b.setAttribute('aria-expanded',o?'true':'false');b.firstElementChild.textContent=o?'▾':'▸';if(!o)shut.push(b.dataset.k+'/');});
+T.querySelectorAll('tr[data-p]').forEach(function(r){r.style.display=shut.some(function(k){return r.dataset.p.indexOf(k)===0;})?'none':'';});}
+function keep(){try{sessionStorage.setItem(K,JSON.stringify(open));}catch(e){}draw();}
+B.forEach(function(b){b.addEventListener('click',function(){var i=open.indexOf(b.dataset.k);if(i<0)open.push(b.dataset.k);else open.splice(i,1);keep();});});
+A.addEventListener('click',function(){open=[];keep();});draw();})();</script>"""
 
 
 def weather_card(rg, lv, now, tt) -> str:
-    rows = "".join(f'<tr><td><b>{UI.e(w["market"])}</b></td><td class="n">{UI.num(w["temp"], 0)} °C</td><td class="n">{UI.num(w["sun_now"], 0)}</td>'
-                   f'<td class="n">{UI.num(w["sun"], 1)}</td><td class="n">{UI.num(w["wind"], 1)}</td><td class="n">{UI.num(w["humidity"], 0)}%</td></tr>'
-                   for w in weather_by_market(rg, lv, now)) or f'<tr><td class="muted" colspan="6">{tt("No weather reading in the last 3 hours.", "Sin lectura del clima en las últimas 3 horas.")}</td></tr>'
-    return (f'<div class="card" style="overflow-x:auto"><h2>{tt("Weather at the plants", "Clima en las plantas")}<span class="r muted">{tt("measured on the roofs", "medido en los techos")}</span></h2>'
-            f'<table class="t"><tr><th></th><th class="n">{tt("Air", "Aire")}</th><th class="n">{tt("Sun now", "Sol ahora")} W/m²</th><th class="n">{tt("Sun today", "Sol hoy")} kWh/m²</th>'
-            f'<th class="n">{tt("Wind", "Viento")} m/s</th><th class="n">{tt("Humidity", "Humedad")}</th></tr>{rows}</table></div>')
+    """City > park > plant. A measured value is plain; a park or plant without one shows the city's average with "≈".
+    The alerts column is for ARGIA only (see view_state)."""
+    mine = argia_user()
+    own = {s.code: weather_of(lv[s.code], now) for s in rg.operating}
+    head = f'<h2>{tt("Weather at the plants", "Clima en las plantas")}'
+    if not any(w[k] is not None for w in own.values() for k in WX):
+        return f'<div class="card">{head}</h2><p class="muted">{tt("No weather reading in the last 3 hours.", "Sin lectura del clima en las últimas 3 horas.")}</p></div>'
+    fmt = {"temp": (0, " °C"), "sun_now": (0, ""), "sun": (1, ""), "wind": (1, ""), "humidity": (0, "%")}
+
+    def cells(w: Dict, city: Dict, stale: bool) -> str:
+        out = ""
+        for k in WX:
+            d, unit = fmt[k]
+            if w[k] is not None:
+                out += f'<td class="n">{UI.num(w[k], d)}{unit}</td>'
+            elif stale and k in ("temp", "wind", "humidity"):
+                out += f'<td class="n wpend">{tt("Pending", "Pendiente")}</td>'
+            elif city[k] is not None:
+                out += f'<td class="n muted">≈ {UI.num(city[k], d)}{unit}</td>'
+            else:
+                out += '<td class="n muted">–</td>'
+        return out
+
+    def energy(sites) -> str:
+        v = [lv[s.code].kwh_today for s in sites if (lv[s.code].now or {}).get("has_today")]
+        if not v:
+            return '<td class="n muted">–</td>'
+        return f'<td class="n nw">{UI.num(sum(v) / 1000, 2)} MWh</td>' if sum(v) >= 1000 else f'<td class="n nw">{UI.num(sum(v), 0)} kWh</td>'
+
+    rows, city = "", {}
+    for _depth, n in PL.lines(PL.Places(rg.operating).root, skip=("building",)):
+        ws = [own[s.code] for s in n.sites]
+        mean = weather_mean(ws)
+        if n.level == "city":
+            city = mean
+        if n.level == "plant":
+            s, w, x = n.sites[0], ws[0], lv[n.sites[0].code]
+            sun = w["sun"] is not None or w["sun_now"] is not None
+            sensor = (tt("Weather and sun sensors", "Sensores de clima y sol") if w["fresh"] and sun else tt("Weather sensor", "Sensor de clima") if w["fresh"]
+                      else tt("Sun sensor", "Sensor de sol") if sun else tt("No sensor reading", "Sin lectura de sensor"))
+            name = (f'<div class="wsite"><span class="wdot" style="background:{MAP_COL.get(x.status, "#999")}"></span><span><a href="/sites/{s.code}/">{UI.e(s.name)}</a>'
+                    f'<span class="wsub">{sensor}</span></span></div>')
+            alert, stale = UI.status_pill(x.status, tt) if x.status in M.ALERT_STATUS else "–", w["stale"]
+        else:
+            if n.level == "city":
+                sub = f'{len(n.children)} {tt("park", "parque") if len(n.children) == 1 else tt("parks", "parques")}'
+            else:
+                nm = sum(1 for w in ws if any(w[k] is not None for k in WX))
+                sub = (f'{len(n.sites)} {tt("site", "sitio") if len(n.sites) == 1 else tt("sites", "sitios")}, '
+                       + (f'{nm} {tt("with sensors", "con sensores")}' if nm else tt("no sensor data", "sin datos de sensor")))
+            name = (f'<button type="button" class="wtg w-{n.level}" data-k="{UI.e(n.key)}" aria-expanded="true"><span class="wmark" aria-hidden="true">▾</span>'
+                    f'<span>{UI.e(n.name)}<span class="wcount">{sub}</span></span></button>')
+            bad = sum(1 for s in n.sites if lv[s.code].status in M.ALERT_STATUS)
+            alert, stale = f'<b class="wbad">{bad}</b>' if bad else "–", False
+        rows += (f'<tr data-p="{UI.e(n.key)}"><th scope="row">{name}</th>{cells(mean, city, stale)}{energy(n.sites)}'
+                 + (f'<td class="n">{alert}</td>' if mine else "") + "</tr>")
+    th_a = f'<th class="n">{tt("Alerts", "Alertas")}</th>' if mine else ""
+    note = tt("Sun now in W/m², sun today in kWh/m², wind in m/s. <b>≈</b> is an estimate taken from the city average, used where there is no reading from the roof. "
+              "<b>Pending</b> marks a weather sensor without a reading in the last 3 hours.",
+              "Sol ahora en W/m², sol hoy en kWh/m², viento en m/s. <b>≈</b> es una estimación tomada del promedio de la ciudad, donde no hay lectura del techo. "
+              "<b>Pendiente</b> marca un sensor de clima sin lectura en las últimas 3 horas.")
+    return (f'<div class="card" id="weather">{head}<span class="r"><button type="button" class="btn sm ghost noprint" id="wtall">{tt("Collapse all", "Contraer todo")}</button></span></h2>'
+            f'<div style="overflow-x:auto"><table class="t nosort wtree" id="wtree"><tr><th>{tt("City, park, site", "Ciudad, parque, sitio")}</th><th class="n">{tt("Air", "Aire")}</th>'
+            f'<th class="n">{tt("Sun now", "Sol ahora")}</th><th class="n">{tt("Sun today", "Sol hoy")}</th><th class="n">{tt("Wind", "Viento")}</th><th class="n">{tt("Humidity", "Humedad")}</th>'
+            f'<th class="n">{tt("Energy today", "Energía hoy")}</th>{th_a}</tr>{rows}</table></div><div class="small muted" style="margin-top:10px">{note}</div>{WX_JS}</div>')
 
 
 def state_counts(rg, lv) -> Dict[str, int]:
@@ -1199,6 +1266,11 @@ def why_card(s: R.Site, v: Optional[DG.Verdict], tt) -> str:
 ALERTS_SHOWN = 5
 
 
+def curve_tip(tt) -> Tuple[str, str, str]:
+    """The words of the box that reads the power curve under the mouse."""
+    return tt("Power", "Potencia"), tt("No data", "Sin datos"), tt("Time of day", "Hora del día")
+
+
 @app.get("/")
 def home():
     tt = t()
@@ -1242,13 +1314,13 @@ def home():
         for (hhmm, _kw), (_h2, _v, ghi) in zip(full.series, M._profile(s.code, s.lat, s.lon, s.kwp, now.date())):
             exp[hhmm] = exp.get(hhmm, 0.0) + s.kwp * M.PR_TARGET * (M.clear_sky_ghi(M.sun_elevation(s.lat, s.lon, dt.datetime.combine(now.date(), dt.time(int(hhmm[:2]), int(hhmm[3:]))))) / 1000) * 0.92
     curve = UI.area_chart(M.provider().portfolio_series([s.code for s in rg.operating], now.date()) if M.real() else sorted(agg.items()),
-                          sorted(exp.items())[::3], unit="kW")
+                          sorted(exp.items())[::3], unit="kW", tip=curve_tip(tt))
     real, mine = M.real(), argia_user()
     alerts_card = f"""<div class="card"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div>"""
     if real:
         second = (f'<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{curve}{source_note(tt)}</div>'
                   + state_card(rg, lv, tt) + "</div>" + perf_table(node, rows, lv, vv, tt)
-                  + (f'<div class="grid g2">{weather_card(rg, lv, now, tt)}{alerts_card}</div>' if mine else f'<div style="margin-top:16px">{weather_card(rg, lv, now, tt)}</div>'))
+                  + (f'<div class="wrow">{weather_card(rg, lv, now, tt)}{alerts_card}</div>' if mine else f'<div style="margin-top:16px">{weather_card(rg, lv, now, tt)}</div>'))
     else:
         second = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
 {alerts_card}</div>{perf_table(node, rows, lv, vv, tt)}"""
@@ -1412,7 +1484,7 @@ def site_page(code):
     if show:
         r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(op))
         h = M.history(s, now.date() - dt.timedelta(days=1), 30, i, len(op))
-        curve = UI.area_chart(r.series, unit="kW")
+        curve = UI.area_chart(r.series, unit="kW", tip=curve_tip(tt))
         m_ = M.summarize(s, h)
         # a plant that makes what the building uses is not late against the sun: no expected line, no amber
         bars = UI.bar_chart([(d.day.isoformat(), d.kwh, None if M.real() and (m_.limited or not d.expected_kwh) else d.expected_kwh) for d in h], w=1300, h=280)

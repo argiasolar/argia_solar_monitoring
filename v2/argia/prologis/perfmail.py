@@ -20,17 +20,24 @@ from argia.prologis import metering as M
 
 DEEP, TEAL, INK, MUTED, LINE = "#1B4D4A", "#23B2A9", "#14211f", "#6b7a78", "#e2e7e6"
 STATUS = {"ok": ("Producing", "#e8f5e0", "#3f7a1c"), "checking": ("ARGIA is checking", "#fdf0dc", "#8a5a10"),
-          "no_data": ("No data", "#eceff1", "#55615f"), "not_connected": ("Not connected yet", "#eceff1", "#55615f")}
+          "partial": ("Partial data", "#eceff1", "#55615f"), "no_data": ("No data", "#eceff1", "#55615f"), "not_connected": ("Not connected yet", "#eceff1", "#55615f")}
 AVAIL_OK = 0.90                      # below this share of the sunny readings the day needs a look
 STALE_H = 2.0
 
 
-def day_status(r: M.DayResult, connected: bool) -> str:
+def day_status(r: M.DayResult, connected: bool, kwp: float = 0.0, scheme: str = "") -> str:
     """What a reader at Prologis is told about one plant's day."""
+    from argia.prologis.alarms import STOPPED_YIELD
     if not connected:
         return "not_connected"
-    if not r.has_data:
+    if not r.has_data or r.data_share < 0.10:
         return "no_data"
+    if r.kwh < 1.0 and r.data_share >= 0.5:
+        return "checking"
+    if r.data_share < M.PR_COMPLETE:                                  # v429: 3 kWh before a plant fell silent is not "Producing"
+        return "partial"
+    if kwp and r.kwh / kwp < STOPPED_YIELD and str(scheme or "").upper() != M.ZERO_EXPORT:      # as the alarm rule
+        return "checking"
     if r.kwh < 1.0 or (r.availability is not None and r.availability < AVAIL_OK):
         return "checking"
     return "ok"
@@ -40,34 +47,38 @@ def build(rg, day: dt.date, now_local: dt.datetime) -> Dict:
     op = rg.operating
     rows: List[Dict] = []
     totals: Dict[dt.date, float] = {}
+    same_now = same_ref = 0.0
+    same_n = 0
     for i, s in enumerate(op):
         h = M.history(s, day, 30, i, len(op))
         r = next((d for d in h if d.day == day), None) or M.day_result(s.code, s.lat, s.lon, s.kwp, day)
         for d in h:
             if d.has_data:
                 totals[d.day] = totals.get(d.day, 0.0) + d.kwh
+        whole = r.has_data and r.data_share >= M.PR_COMPLETE
+        ref = [d.kwh for d in h if d.has_data and d.data_share >= M.PR_COMPLETE and day - dt.timedelta(days=7) <= d.day < day]
+        if whole and len(ref) >= 3:                                   # like with like: only plants measured then and now
+            same_now, same_ref, same_n = same_now + r.kwh, same_ref + sum(ref) / len(ref), same_n + 1
         limited = M.output_limited(s, h) or r.limited
         pr = r.pr if r.has_data and r.irr_ok and not limited and r.data_share >= M.PR_COMPLETE else None
         rows.append({"code": s.code, "name": s.name, "city": (s.market or s.city or "-").title(), "kwp": s.kwp, "kwh": r.kwh if r.has_data else None,
                      "irr": r.irr_kwh_m2 if r.has_data and r.irr_ok and r.irr_kwh_m2 > 0 else None, "pr": pr, "limited": limited,
-                     "temp": r.temp_max, "status": day_status(r, M.live(s, now_local, i, len(op)).now is not None)})
+                     "temp": r.temp_max, "whole": whole, "status": day_status(r, M.live(s, now_local, i, len(op)).now is not None, s.kwp, s.scheme)})
     rows.sort(key=lambda x: (x["city"], x["name"]))
     avg = lambda v: sum(v) / len(v) if v else None                                    # noqa: E731
     cities = []
     for c in sorted({x["city"] for x in rows}):
         rs = [x for x in rows if x["city"] == c]
-        cities.append({"city": c, "plants": len(rs), "with_data": sum(x["kwh"] is not None for x in rs), "kwh": sum(x["kwh"] or 0.0 for x in rs),
+        cities.append({"city": c, "plants": len(rs), "with_data": sum(x["whole"] for x in rs), "kwh": sum(x["kwh"] or 0.0 for x in rs),
                        "irr": avg([x["irr"] for x in rs if x["irr"] is not None]), "temp": avg([x["temp"] for x in rs if x["temp"] is not None])})
     p = [x for x in rows if x["pr"] is not None]
-    before = [totals[d] for d in (day - dt.timedelta(days=k) for k in range(1, 8)) if d in totals]
     tot = sum(x["kwh"] or 0.0 for x in rows)
-    ref = avg(before)
     last = int(M.provider().status().get("refresh_ts") or 0)
     age_h = ((now_local - M.MX_OFFSET).replace(tzinfo=dt.timezone.utc).timestamp() - last) / 3600.0
-    return {"day": day, "rows": rows, "cities": cities, "kwh": tot, "vs7": None if not ref else tot / ref - 1.0, "n7": len(before),
+    return {"day": day, "rows": rows, "cities": cities, "kwh": tot, "vs7": same_now / same_ref - 1.0 if same_ref else None, "n7": same_n,
             "irr": avg([x["irr"] for x in rows if x["irr"] is not None]),
             "pr": sum(x["kwh"] for x in p) / sum(x["kwp"] * x["irr"] for x in p) if p else None, "pr_plants": len(p),
-            "plants": len(rows), "with_data": sum(x["kwh"] is not None for x in rows), "co2_t": tot * M.CO2_KG_PER_KWH / 1000.0,
+            "plants": len(rows), "with_data": sum(x["whole"] for x in rows), "co2_t": tot * M.CO2_KG_PER_KWH / 1000.0,
             "days": [(d, totals.get(d)) for d in (day - dt.timedelta(days=k) for k in range(13, -1, -1))],
             "warning": "" if age_h <= STALE_H else f"The last reading from the plants is {age_h:.0f} hours old. The figures may be incomplete."}
 
@@ -81,11 +92,11 @@ def _pr(x: Dict) -> str:
 
 
 def subject(d: Dict) -> str:
-    return f"[ARGIA for Prologis] Daily performance {d['day']:%d %b %Y}: {d['kwh'] / 1000:.1f} MWh, {d['with_data']} of {d['plants']} plants with data"
+    return f"[ARGIA for Prologis] Daily performance {d['day']:%d %b %Y}: {d['kwh'] / 1000:.1f} MWh, {d['with_data']} of {d['plants']} plants with a full day of data"
 
 
 def _vs(d: Dict) -> str:
-    return "" if d["vs7"] is None else f"{d['vs7'] * 100:+.0f} % against the average of the {d['n7']} days before"
+    return "" if d["vs7"] is None else f"{d['vs7'] * 100:+.0f} % against the week before ({d['n7']} plants measured in both)"
 
 
 def text(d: Dict, base_url: str, only: str = "") -> str:
@@ -93,9 +104,9 @@ def text(d: Dict, base_url: str, only: str = "") -> str:
     out += [d["warning"], ""] if d["warning"] else []
     out += [f"Energy: {d['kwh'] / 1000:.1f} MWh ({_vs(d) or 'first day'})", f"Sun: {_n(d['irr'], 1)} kWh/m2",
             f"Performance ratio: {'-' if d['pr'] is None else format(d['pr'] * 100, '.0f') + ' %'} ({d['pr_plants']} plants)",
-            f"Plants with data: {d['with_data']} of {d['plants']}", ""]
+            f"Plants with a full day of data: {d['with_data']} of {d['plants']}", ""]
     for c in d["cities"]:
-        out.append(f"{c['city']}: {c['kwh'] / 1000:.1f} MWh, sun {_n(c['irr'], 1)} kWh/m2, {_n(c['temp'])} C, {c['with_data']} of {c['plants']} plants with data")
+        out.append(f"{c['city']}: {c['kwh'] / 1000:.1f} MWh, sun {_n(c['irr'], 1)} kWh/m2, {_n(c['temp'])} C, {c['with_data']} of {c['plants']} plants with a full day of data")
     out.append("")
     for x in d["rows"]:
         out.append(f"- {x['name']} ({x['city']}): {_n(x['kwh'])} kWh, PR {_pr(x)}, {STATUS[x['status']][0]}")
@@ -117,7 +128,7 @@ def page(d: Dict, base_url: str, only: str = "") -> str:
     gap = '<td width="8"></td>'
     tiles = gap.join([tile("Energy", f"{d['kwh'] / 1000:.1f} MWh", e(_vs(d) or "first measured day")), tile("Sun", _n(d["irr"], 1) + ' <span style="font-size:13px">kWh/m²</span>', "average of the plants' own sensors"),
                       tile("Performance ratio", "-" if d["pr"] is None else f"{d['pr'] * 100:.0f} %", f"{d['pr_plants']} plants with a sun sensor and no output limit"),
-                      tile("Plants with data", f"{d['with_data']} of {d['plants']}", f"{d['co2_t']:.1f} t CO₂ avoided")])
+                      tile("Full day of data", f"{d['with_data']} of {d['plants']}", f"{d['co2_t']:.1f} t CO₂ avoided")])
     top = max([v or 0.0 for _, v in d["days"]] + [1.0])
     bars = "".join(f'<td valign="bottom" align="center" style="padding:0 2px"><div style="font-size:9px;color:{MUTED}">{"" if v is None else f"{v / 1000:.0f}"}</div>'
                    f'<div style="height:{max(1, round(80 * (v or 0) / top))}px;background:{DEEP if x == d["day"] else TEAL if v else LINE};border-radius:2px 2px 0 0;font-size:1px;line-height:1px">&nbsp;</div>'
@@ -139,7 +150,7 @@ def page(d: Dict, base_url: str, only: str = "") -> str:
             f'<div style="font-size:13px;color:{MUTED};padding-top:3px">Daily performance · {d["day"]:%A %d %B %Y}</div></td><td align="right"><img src="cid:argialogo" alt="ARGIA" height="20" style="height:20px"></td></tr></table></td></tr>'
             f'<tr><td style="padding:18px 22px">{warn}<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{tiles}</tr></table>'
             f'<h2 {h2}>Energy per day, MWh</h2><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{bars}</tr></table>'
-            f'<h2 {h2}>Cities</h2><table width="100%" cellpadding="0" cellspacing="0"><tr><th style="{th}"></th><th style="{th}{n}">MWh</th><th style="{th}{n}">Sun kWh/m²</th><th style="{th}{n}">Highest temp.</th><th style="{th}{n}">Plants with data</th></tr>{cities}</table>'
+            f'<h2 {h2}>Cities</h2><table width="100%" cellpadding="0" cellspacing="0"><tr><th style="{th}"></th><th style="{th}{n}">MWh</th><th style="{th}{n}">Sun kWh/m²</th><th style="{th}{n}">Highest temp.</th><th style="{th}{n}">Full day of data</th></tr>{cities}</table>'
             f'<h2 {h2}>Plants</h2><table width="100%" cellpadding="0" cellspacing="0"><tr><th style="{th}"></th><th style="{th}{n}">kWh</th><th style="{th}{n}">kWh/kWp</th><th style="{th}{n}">PR</th><th style="{th}{n}">Status</th></tr>{rows}</table>'
             f'<p style="font-size:11px;color:{MUTED};margin-top:16px">PR = performance ratio: energy made against the sun measured on the roof. Limited output: the plant makes what the building uses, so no PR is shown. '
             f'<a href="{e(base_url)}/" style="color:#05847d">Open the platform</a></p>' + (f'<p style="font-size:11px;color:{MUTED}">{e(PREVIEW % only)}</p>' if only else "")

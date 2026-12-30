@@ -275,6 +275,7 @@ class Snapshot:
     inverters_down: Tuple[Tuple[str, float], ...] = ()   # (tag, DC kW behind it)
     sample: bool = False
     comm_limit_min: float = 30.0               # v427: measured plants are read every 20 minutes and alarm after 60
+    held_by_limit: bool = False                # v429: every inverter at zero is ordered to stand still (output limit)
     last_data: str = ""                        # when the site was last heard, for the text of the alarm
 
 
@@ -284,6 +285,7 @@ class Finding:
     msa_class: str
     kw_lost: Optional[float]
     detail: str
+    fixed: bool = False                        # v429: this class replaces a worse one too
 
     @property
     def severity(self) -> str:
@@ -331,7 +333,10 @@ def evaluate(s: Snapshot) -> Tuple[List[Finding], Set[str]]:
         if s.inverters_down or (s.basis in ("irradiance", "sample") and s.kw_expected is not None):
             ev.add("production_loss")
         if lost is not None and lost >= 1.0:
-            out.append(Finding("production_loss", SLA.suggest(lost), lost, why))
+            if s.held_by_limit:                   # an order, not a breakdown: a warning, no mail at night
+                out.append(Finding("production_loss", "OTHER", None, "held at 0 % by the output limit: " + ", ".join(t for t, _ in s.inverters_down), True))
+            else:
+                out.append(Finding("production_loss", SLA.suggest(lost), lost, why))
     # meter issue
     if s.meter_kw is not None and fresh and s.kw >= 0.1 * s.kwp * M.AC_RATIO:
         ev.add("meter_mismatch")
@@ -362,6 +367,37 @@ def evaluate_day(actual_kwh: float, expected_kwh: float, completeness: float) ->
     if ratio < 0.85:
         return Finding("underperformance", "OTHER", None, f"{actual_kwh:.0f} kWh = {ratio * 100:.0f}% of {expected_kwh:.0f} kWh expected")
     return None
+
+
+LOW_VS_OWN, STOPPED_YIELD, OWN_DAYS, OWN_SUN = 0.85, 0.3, 30, 3.0
+
+
+def own_normal(h: Sequence[M.DayResult]) -> Optional[float]:
+    """The plant's own normal PR: the upper quartile of its judged days with real sun (at least 3 kWh/m2). None with
+    fewer than five of them. The upper quartile, not the middle, so that a slow decline is seen too."""
+    v = sorted(d.pr for d in h if d.pr is not None and not d.limited and d.data_share >= M.PR_COMPLETE and d.irr_kwh_m2 >= OWN_SUN)
+    return v[int(0.75 * (len(v) - 1))] if len(v) >= 5 else None
+
+
+def evaluate_measured_day(site, h: Sequence[M.DayResult]) -> Tuple[Optional[Finding], bool]:
+    """v429 - (finding, judged) for the last day of ``h`` of a measured plant. Replaces "85 % of expected": without the
+    designs, expected is a flat 80 % and the same healthy plants were flagged every day (119 warnings in 22 days).
+    * less than 0.3 kWh/kWp in a day without a zero export contract: practically stopped;
+    * PR below 85 % of the plant's own normal of the 30 days before.
+    Not judged (an open alarm stays): the day's data is not complete. Judged as fine: a day with limited output."""
+    if not h or not h[-1].has_data or h[-1].data_share < 0.95:
+        return None, False
+    d = h[-1]
+    if str(site.scheme or "").upper() == M.ZERO_EXPORT:
+        return None, True
+    if site.kwp and d.kwh / site.kwp < STOPPED_YIELD:
+        return Finding("underperformance", "OTHER", None, f"almost stopped: {d.kwh:.0f} kWh on {d.day:%d %b} = {d.kwh / site.kwp:.2f} kWh/kWp, and the contract is not zero export"), True
+    ref = own_normal(h[:-1])
+    if ref is None or d.pr is None or d.limited or not d.irr_ok:
+        return None, True
+    if d.pr < LOW_VS_OWN * ref:
+        return Finding("underperformance", "OTHER", None, f"PR {d.pr * 100:.0f} % on {d.day:%d %b}, normal for this plant is {ref * 100:.0f} %"), True
+    return None, True
 
 
 def sample_snapshot(site, now_local: dt.datetime, index: int = 0, n_sites: int = 1) -> Snapshot:
@@ -426,7 +462,7 @@ def apply(c, snap: Snapshot, now: str, findings: Sequence[Finding], evaluable: S
                                                           now, now, 1 if snap.sample else 0))
             res.opened.append(int(r.lastrowid))
             continue
-        worse = _RANK.get(f.msa_class, 0) > _RANK.get(old["msa_class"], 0)
+        worse = _RANK.get(f.msa_class, 0) > _RANK.get(old["msa_class"], 0) or (f.fixed and f.msa_class != old["msa_class"])
         c.execute("UPDATE alarms SET last_seen_utc=?, misses=0, detail=?, kw_lost=coalesce(?, kw_lost)"
                   + (", msa_class=?, severity=?" if worse else "") + " WHERE id=?",
                   (now, f.detail[:500], f.kw_lost, *((f.msa_class, f.severity) if worse else ()), old["id"]))
@@ -647,7 +683,7 @@ def digest(c, rg, now_local: dt.datetime, base_url: str) -> Tuple[str, str, bool
         lines.append(f"- {a['severity'].upper():8} {_kind_label(a['kind'])} - {s.name if s else a['site_code']}"
                      f" since {to_local(a['detected_utc']):%d %b %H:%M}"
                      + (" - TRIAGE OVERDUE" if st == "breached" else (" - to triage" if st == "running" else ""))
-                     + (" [SAMPLE]" if a["sample"] else (f"\n           {a['detail'][:300]}" if M.real() else "")))
+                     + (" [SAMPLE]" if a["sample"] else ""))
     yday = now_local.date() - dt.timedelta(days=1)
     rv = review_status(c, now_local.date(), days=7)
     missing = [d for d, st in rv if st == "missing"]
@@ -743,13 +779,21 @@ def run(c, rg, now_local: dt.datetime, base_url: str = "https://prologis.argia.c
         yday = now_local.date() - dt.timedelta(days=1)
         for i, s in enumerate(op):
             r = M.day_result(s.code, s.lat, s.lon, s.kwp, yday, index=i, n_sites=len(op))
-            comp = r.data_share
-            if M.real() and (not r.has_data or comp < 0.95 or not r.irr_ok
-                             or M.output_limited(s, M.history(s, yday, 14, i, len(op)))):
-                continue                              # nothing to compare with: an open alarm stays as it is
-            apply_day(c, s.code, now, evaluate_day(r.kwh, r.expected_kwh, comp), not M.real(), res)
-        subj, body, sample = digest(c, rg, now_local, base_url)
-        queue(c, "digest", today, subj, body, recipients(c, "digest"), sample)
+            if M.real():
+                f, judged = evaluate_measured_day(s, M.history(s, yday, OWN_DAYS + 1, i, len(op)))
+                if f and any(x["kind"] == "production_loss" for x in open_alarms(c, s.code)):
+                    f = None                          # its inverters are at zero: said once, not twice
+                if judged:
+                    apply_day(c, s.code, now, f, False, res)
+                continue
+            apply_day(c, s.code, now, evaluate_day(r.kwh, r.expected_kwh, r.data_share), True, res)
+        if M.real():
+            from argia.prologis import digestmail as DM
+            dd = DM.build(c, rg, now_local)
+            queue(c, "digest", today, DM.subject(dd), DM.text(dd, base_url), recipients(c, "digest"), False, DM.page(dd, base_url))
+        else:
+            subj, body, sample = digest(c, rg, now_local, base_url)
+            queue(c, "digest", today, subj, body, recipients(c, "digest"), sample)
         set_setting(c, "last_digest_day", today, "system")
         digest_sent = 1
     if M.real() and setting(c, "perf_mail") == "on" and now_local.time() >= DIGEST_AT and setting(c, "last_perf_day") != today:

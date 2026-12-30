@@ -332,7 +332,8 @@ def test_held_at_zero_by_the_limit_is_not_a_dead_inverter(tmp_path):
     x = m.live(SITES[0], loc)
     assert x.status == "not_producing" and all(d["held"] for d in x.now["down"])
     assert m.day("AAA00001", 400.0, DAY).availability is None              # ordered to stand still: neither up nor off
-    assert "held by its output limit" in AL.evaluate(m.snapshot(SITES[0], loc))[0][0].detail
+    x = AL.evaluate(m.snapshot(SITES[0], loc))[0][0]
+    assert x.detail.startswith("held at 0 % by the output limit") and x.severity == "warning"      # v429: no critical mail for an order
     (tmp_path / "c").mkdir()
     path, now, f = loaded(tmp_path / "c", limit=55.0)
     d = MS.provider(path).now("AAA00001")["down"]                          # limited to 55 % but at zero: a fault

@@ -74,6 +74,7 @@ def test_the_numbers_are_the_platform_s(db):
     r = {x["code"]: x for x in d["rows"]}
     one = M.day_result("TST001", 0, 0, 400.0, YDAY)
     two = M.day_result("TST002", 0, 0, r["TST002"]["kwp"], YDAY)
+    assert two.data_share == 1.0
     assert r["TST001"]["kwh"] == one.kwh and d["kwh"] == pytest.approx(one.kwh + two.kwh)
     assert d["pr"] == pytest.approx(0.6, abs=0.01) and d["pr_plants"] == 1 and d["with_data"] == 2 and d["plants"] == len(rg.operating)
     assert r["TST001"]["status"] == "checking" and r["TST002"]["status"] == "ok" and r["TST003"]["status"] == "not_connected"
@@ -102,7 +103,7 @@ def test_old_data_is_said_in_the_mail(db):
     (dict(kwh=0.0, availability=None, has_data=False), True, "no_data"), (dict(kwh=0.0, availability=None), True, "checking"),
     (dict(kwh=900.0, availability=0.89), True, "checking"), (dict(kwh=900.0, availability=0.95), True, "ok"), (dict(kwh=0.0, availability=None), False, "not_connected")])
 def test_day_status(res, connected, want):
-    base = dict(day=DAY, irr_kwh_m2=0.0, expected_kwh=0.0, pr=None, event=None, series=[])
+    base = dict(day=DAY, irr_kwh_m2=0.0, expected_kwh=0.0, pr=None, event=None, series=[], completeness=1.0)
     assert PM.day_status(M.DayResult(**{**base, **res}), connected) == want
 
 
@@ -116,7 +117,7 @@ def test_once_a_morning_with_a_logo(db):
     for _ in range(3):
         AL.run(c, rg, MORNING, cfg=CFG, send=send)
     perf = [m for m in got if "Daily performance" in m["Subject"]]
-    dig = [m for m in got if "digest" in m["Subject"]]
+    dig = [m for m in got if "Alarms 10 Dec" in m["Subject"]]
     assert len(perf) == 1 and len(dig) == 1 and {m["To"] for m in got} == {ME}
     assert "text/html" in [p.get_content_type() for p in perf[0].walk()] and "image/png" in [p.get_content_type() for p in perf[0].walk()]
 

@@ -172,6 +172,9 @@ def derive_day(c, site, day: dt.date, now: float) -> bool:
         rows.append({"n": d["name"], "kwh": None if k is None else round(k, 1), "up": u, "off": z, "held": held})
     n_sun = sum(sunny)
     comp = known / (n_sun * len(inv)) if n_sun and inv else 0.0
+    if inv and not n_sun:                                             # a dark day, or early morning: the share of the daylight
+        lit = [i for i in range(upto) if clear[i] > 20]
+        comp = sum(_ok(kw[i]) for i in lit) / len(lit) if lit else 0.0
     mk = [x for x in (_meter_kwh(c, d, prev, day) for d in devs if d["kind"] == "gen_meter") if x is not None]
     temp = next((v for v in (H.get(c, d["id"], "air_temperature", day) for d in devs if d["kind"] == "weather") if any(map(_ok, v))), None)
     soil = _avg([x for d in devs if d["kind"] == "soiling" for x in H.get(c, d["id"], "soiling_ratio", day)])
@@ -427,8 +430,9 @@ class Measured:
         since = "" if not n["last_ts"] else f"{(dt.datetime.fromtimestamp(n['last_ts'], dt.timezone.utc) + M.MX_OFFSET):%d %b %Y %H:%M}"
         fresh = n["age_min"] is not None and n["age_min"] <= STALE_MIN
         return AL.Snapshot(site.code, site.kwp, el > 5, x.kw_now if fresh else None, exp, "clear_sky", n["age_min"],
-                           inverters_down=tuple((f"{d['n']} (at zero since {d['since']}{', held by its output limit' if d.get('held') else ''})", round(kwi, 1)) for d in n["down"]) if fresh else (),
-                           comm_limit_min=STALE_MIN, last_data=since)
+                           inverters_down=tuple((f"{d['n']} (at zero since {d['since']})", round(kwi, 1)) for d in n["down"]) if fresh else (),
+                           comm_limit_min=STALE_MIN, last_data=since,
+                           held_by_limit=bool(n["down"]) and all(d.get("held") for d in n["down"]))
 
 
 def _result(r, kwp: float, day: dt.date, series: bool) -> M.DayResult:

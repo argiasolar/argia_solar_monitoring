@@ -67,6 +67,7 @@ DEFAULTS = {"mail_mode": "dry_run", "desk_emails": "", "review_start": "", "last
             "availability_guarantee": "0.98",        # v322: Tomasz 9 Oct - 98 % (proposal; MSA text inconsistent)
             "mail_only_to": "",                      # v428: while set, EVERY message of the platform goes to this address alone
             "perf_mail": "", "last_perf_day": "",    # v428: the daily performance e-mail, 'on' or ''
+            "not_interconnected": "",                # v430: codes of plants ARGIA knows are not interconnected yet
             "privacy_url": ""}                       # v324: the privacy notice on argia.com.mx (footer link when set)
 MAIL_MODES = ("dry_run", "live")
 MAIL_PREFS = [("", "No alarm e-mails", "Sin correos de alarmas"),
@@ -369,31 +370,43 @@ def evaluate_day(actual_kwh: float, expected_kwh: float, completeness: float) ->
     return None
 
 
+LOSS_ALARM = 0.12                      # v430: this share below the plant's own best, on the last three judged days
 LOW_VS_OWN, STOPPED_YIELD, OWN_DAYS, OWN_SUN = 0.85, 0.3, 30, 3.0
 
 
 def own_normal(h: Sequence[M.DayResult]) -> Optional[float]:
     """The plant's own normal PR: the upper quartile of its judged days with real sun (at least 3 kWh/m2). None with
     fewer than five of them. The upper quartile, not the middle, so that a slow decline is seen too."""
-    v = sorted(d.pr for d in h if d.pr is not None and not d.limited and d.data_share >= M.PR_COMPLETE and d.irr_kwh_m2 >= OWN_SUN)
+    v = sorted(d.pr for d in h if d.pr is not None and not (d.mode in M.LIMITED_MODES if d.mode else d.limited) and d.data_share >= M.PR_COMPLETE and d.irr_kwh_m2 >= OWN_SUN)
     return v[int(0.75 * (len(v) - 1))] if len(v) >= 5 else None
 
 
-def evaluate_measured_day(site, h: Sequence[M.DayResult]) -> Tuple[Optional[Finding], bool]:
+def evaluate_measured_day(site, h: Sequence[M.DayResult], v=None) -> Tuple[Optional[Finding], bool]:
     """v429 - (finding, judged) for the last day of ``h`` of a measured plant. Replaces "85 % of expected": without the
     designs, expected is a flat 80 % and the same healthy plants were flagged every day (119 warnings in 22 days).
     * less than 0.3 kWh/kWp in a day without a zero export contract: practically stopped;
     * PR below 85 % of the plant's own normal of the 30 days before.
-    Not judged (an open alarm stays): the day's data is not complete. Judged as fine: a day with limited output."""
+    Not judged (an open alarm stays): the day's data is not complete. Judged as fine: a day with limited output.
+    v430, with the plant's verdict ``v`` (argia.prologis.diagnose): an export locked against the contract, a fixed limit and
+    an unregistered export are their own findings; a low plant says what the instruments point to."""
     if not h or not h[-1].has_data or h[-1].data_share < 0.95:
         return None, False
     d = h[-1]
+    if v is not None:
+        from argia.prologis import diagnose as DG
+        if v.code in ("locked", "fixed", "exports"):
+            return Finding("underperformance", "OTHER", None, f"{DG.TITLES[v.code][0]}: {v.evidence[0][0]}"), True
+        if v.code in ("gradual", "step", "sensor") and v.loss >= LOSS_ALARM:
+            return Finding("underperformance", "OTHER", None, f"PR {v.recent * 100:.0f} % now, {v.best * 100:.0f} % at its best this month. {DG.TITLES[v.code][0]}"
+                           + (f" on {v.step_day:%d %b}" if v.step_day else "") + f", about {v.lost_kwh:.0f} kWh a day less"), True
+        if v.code in ("limited", "not_interconnected", "held"):
+            return None, True                         # nothing to gain, or already an alarm of its own (inverters at zero)
     if str(site.scheme or "").upper() == M.ZERO_EXPORT:
         return None, True
     if site.kwp and d.kwh / site.kwp < STOPPED_YIELD:
         return Finding("underperformance", "OTHER", None, f"almost stopped: {d.kwh:.0f} kWh on {d.day:%d %b} = {d.kwh / site.kwp:.2f} kWh/kWp, and the contract is not zero export"), True
     ref = own_normal(h[:-1])
-    if ref is None or d.pr is None or d.limited or not d.irr_ok:
+    if ref is None or d.pr is None or not d.irr_ok or (d.mode in M.LIMITED_MODES if d.mode else d.limited):
         return None, True
     if d.pr < LOW_VS_OWN * ref:
         return Finding("underperformance", "OTHER", None, f"PR {d.pr * 100:.0f} % on {d.day:%d %b}, normal for this plant is {ref * 100:.0f} %"), True
@@ -777,10 +790,12 @@ def run(c, rg, now_local: dt.datetime, base_url: str = "https://prologis.argia.c
     today = now_local.date().isoformat()
     if now_local.time() >= DIGEST_AT and setting(c, "last_digest_day") != today:
         yday = now_local.date() - dt.timedelta(days=1)
+        from argia.prologis import diagnose as DG
+        vv = DG.verdicts(op, yday, setting(c, "not_interconnected").split())
         for i, s in enumerate(op):
             r = M.day_result(s.code, s.lat, s.lon, s.kwp, yday, index=i, n_sites=len(op))
             if M.real():
-                f, judged = evaluate_measured_day(s, M.history(s, yday, OWN_DAYS + 1, i, len(op)))
+                f, judged = evaluate_measured_day(s, M.history(s, yday, OWN_DAYS + 1, i, len(op)), vv.get(s.code))
                 if f and any(x["kind"] == "production_loss" for x in open_alarms(c, s.code)):
                     f = None                          # its inverters are at zero: said once, not twice
                 if judged:

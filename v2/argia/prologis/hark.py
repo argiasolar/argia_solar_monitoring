@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS pl_now (
   code TEXT PRIMARY KEY, last_ts INTEGER, kw REAL, irr REAL, temp REAL, humidity REAL, wind REAL, rain REAL,
   weather_ts INTEGER, down TEXT NOT NULL DEFAULT '[]', silent TEXT NOT NULL DEFAULT '[]', n_inv INTEGER NOT NULL DEFAULT 0,
   limit_pct REAL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pl_diag (code TEXT NOT NULL, day TEXT NOT NULL, mode TEXT NOT NULL DEFAULT '', facts TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (code, day));
 """
 
 # the points the platform needs every 20 minutes, per kind of device (only those the device really has are asked for)

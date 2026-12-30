@@ -141,6 +141,7 @@ label.site,label.ck{display:flex;gap:8px;align-items:center;font-weight:400;marg
 label.site input,label.ck input{width:auto}
 .est{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:14px;background:#f1f6f5;border-radius:12px;padding:12px 14px}
 .est .big{font-size:22px;font-weight:800;color:var(--deep)}
+table.t tr.lv-city td{background:#e9f3f1;border-top:2px solid #cfe2df}table.t tr.lv-park td{background:#f6faf9}table.t tr.sum td{background:var(--deep);color:#fff;font-weight:700;border-bottom:0}table.t tr.here td{background:#fdf7e3}.ptg{border:0;background:none;cursor:pointer;font:inherit;color:var(--muted);padding:0 6px 0 0;width:20px}.pnav{margin:0 0 12px}
 table.tot{max-width:340px;margin:10px 0 0 auto}table.tot td{border:0;padding:3px 8px}
 form.qf{display:flex;gap:6px;justify-content:flex-end}form.qf input{width:110px;padding:4px 8px}
 .stepper{display:flex;gap:4px;margin:10px 0 4px;flex-wrap:wrap}.stepper .st{flex:1;min-width:90px;font-size:11.5px;font-weight:700;color:var(--muted)}
@@ -198,6 +199,7 @@ def status_pill(status: str, t: T) -> str:
          "comm_loss": ("s-warn", t("Communication loss", "Sin comunicación")),
          # v427: measured plants
          "not_producing": ("s-bad", t("Not producing", "Sin producir")),
+         "limited": ("s-off", t("Nothing to feed", "Sin consumo")),
          "review": ("s-warn", t("ARGIA is checking", "ARGIA revisando")),
          "no_data": ("s-off", t("No data", "Sin datos")),
          "not_connected": ("s-off", t("Not connected yet", "Aún sin conexión")),

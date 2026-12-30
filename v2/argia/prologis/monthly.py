@@ -252,6 +252,7 @@ def build(c, rg, month: str, today: dt.date, now_utc_dt: Optional[dt.datetime] =
         irr = sum(d.irr_kwh_m2 for d in days)
         comp = (sum(d.data_share for d in days) / len(days)) if days else 0.0
         sm = M.summarize(s, days)
+        free = [d for d in days if not M.day_limited(s, d)]           # v430: day by day, a plant can be locked in mid month
         des_m = design.get((s.code, start.month))
         des = (des_m * len(days) / ((end - start).days + 1)) if des_m is not None and days else None
         ra = AV.site_result(c, s, a_start, a_end, ("accepted",)) if days else None
@@ -264,10 +265,10 @@ def build(c, rg, month: str, today: dt.date, now_utc_dt: Optional[dt.datetime] =
             t[0] += d.kwh
             t[1] += 0.0 if M.real() else d.expected_kwh        # measured: not every plant has a sun sensor, no sum to compare with
         sites.append({"code": s.code, "name": s.name, "kwp": s.kwp, "kwh": round(kwh, 1), "expected_kwh": round(exp, 1),
-                      "cmp_kwh": 0.0 if sm.limited else round(sum(d.kwh for d in days if d.expected_kwh > 0), 1),
-                      "cmp_exp": 0.0 if sm.limited else round(exp, 1),       # v427: actual against expected on the same days only
+                      "cmp_kwh": round(sum(d.kwh for d in free if d.expected_kwh > 0), 1),
+                      "cmp_exp": round(sum(d.expected_kwh for d in free), 1),       # v427: actual against expected on the same days only
                       "design_kwh": None if des is None else round(des, 1), "irr_kwh_m2": round(irr, 2),
-                      "pr": None if sm.pr is None or sm.limited else round(sm.pr, 3), "limited": sm.limited, "data_days": sm.days,
+                      "pr": None if sm.pr is None else round(sm.pr, 3), "limited": sm.limited, "data_days": sm.days,
                       "pr_kwh": sm.pr_kwh, "pr_irr": sm.irr,
                       "availability": None if sm.availability is None else round(sm.availability, 4),
                       "completeness": round(comp, 3), "source": M.source_for(s), "days": len(days),
@@ -385,7 +386,27 @@ def report_data(c, rg, month: str, today: dt.date) -> Tuple[Dict, bool]:
     return build(c, rg, month, today), False
 
 
-def workbook_sheets(d: Dict, names: Dict[str, str]) -> List[Tuple[str, List[List]]]:
+def group_sum(xs: Sequence[Dict]) -> Dict:
+    """One line for a park, a city or all of them, by the same rules as the portfolio's figures. ``xs``: d["sites"]."""
+    tot = lambda k: round(sum(x.get(k) or 0.0 for x in xs), 1)                                  # noqa: E731
+
+    def mean(k: str, d: int) -> Optional[float]:
+        v = [x for x in xs if x.get(k) is not None and (k != "irr_kwh_m2" or x[k])]
+        w = sum(x["kwp"] for x in v)
+        return round(sum(x[k] * x["kwp"] for x in v) / w, d) if w else None
+    pr = [x for x in xs if x.get("pr") is not None]
+    if all("pr_irr" in x for x in pr):
+        w = sum(x["pr_irr"] * x["kwp"] for x in pr)
+        p = round(sum(x["pr_kwh"] for x in pr) / w, 3) if w else None
+    else:                                                                                       # frozen before v427
+        p = mean("pr", 3)
+    return {"plants": len(xs), "kwp": tot("kwp"), "kwh": tot("kwh"), "expected_kwh": tot("expected_kwh"),
+            "design_kwh": tot("design_kwh") if xs and all(x["design_kwh"] is not None for x in xs) else None,
+            "cmp_kwh": tot("cmp_kwh") if all("cmp_kwh" in x for x in xs) else tot("kwh"), "cmp_exp": tot("cmp_exp") if all("cmp_exp" in x for x in xs) else tot("expected_kwh"),
+            "irr_kwh_m2": mean("irr_kwh_m2", 2), "pr": p, "msa_availability": mean("msa_availability", 5), "completeness": mean("completeness", 3)}
+
+
+def workbook_sheets(d: Dict, names: Dict[str, str], places: Sequence = ()) -> List[Tuple[str, List[List]]]:
     """The report as spreadsheet sheets (proposal 4.4: also as spreadsheet)."""
     p = d["portfolio"]
     port = [["metric", "value"], ["month", d["month"]], ["days counted", p["days"]], ["data", d["source"]],
@@ -398,14 +419,31 @@ def workbook_sheets(d: Dict, names: Dict[str, str]) -> List[Tuple[str, List[List
             ["availability from the data (daily check)", p["availability"]], ["availability guarantee", d["guarantee"]],
             ["data completeness", p["completeness"]],
             ["work orders with response measured", d["response_closed"]], ["response within the MSA deadline", d["response_met"]]]
-    sites = [["site", "name", "kWp", "actual kWh", "expected kWh", "design kWh", "actual / expected", "insolation kWh/m2", "PR",
+    from argia.prologis import places as PL
+    pl = PL.Places([s for s in places if any(x["code"] == s.code for x in d["sites"])])
+    where = {s.code: (pl.city(s), s.park) for s in pl.sites}
+    rank = pl.rank()
+    by = {x["code"]: x for x in d["sites"]}
+    ordered = sorted(d["sites"], key=lambda x: rank.get(x["code"], len(rank)))
+    loc = [["city", "park", "plant", "plants", "kWp", "actual kWh", "PR", "insolation kWh/m2", "MSA availability", "data completeness"]]
+
+    def line(label: List[str], xs: List[Dict]) -> List:
+        z = group_sum(xs)
+        return label + [z["plants"], z["kwp"], z["kwh"], z["pr"], z["irr_kwh_m2"], z["msa_availability"], z["completeness"]]
+    for c_ in pl.root.children:
+        loc.append(line([c_.name, "", "SUBTOTAL"], [by[s.code] for s in c_.sites]))
+        for p_ in c_.children:
+            loc.append(line([c_.name, p_.name, "SUBTOTAL"], [by[s.code] for s in p_.sites]))
+            loc += [line([c_.name, p_.name, names.get(s.code, s.name)], [by[s.code]]) for s in p_.sites]
+    loc.append(line(["TOTAL", "", ""], d["sites"]))
+    sites = [["city", "park", "site", "name", "kWp", "actual kWh", "expected kWh", "design kWh", "actual / expected", "insolation kWh/m2", "PR",
               "MSA availability", "MSA availability incl. claimed", "availability (daily check)", "data completeness", "source"]]
-    for x in d["sites"]:
-        sites.append([x["code"], names.get(x["code"], x["name"]), x["kwp"], x["kwh"], x["expected_kwh"], x["design_kwh"],
+    for x in ordered:
+        sites.append([*where.get(x["code"], ("", "")), x["code"], names.get(x["code"], x["name"]), x["kwp"], x["kwh"], x["expected_kwh"], x["design_kwh"],
                       round(x["kwh"] / x["expected_kwh"], 3) if x["expected_kwh"] else None, x["irr_kwh_m2"], x["pr"],
                       x.get("msa_availability"), x.get("msa_availability_claimed"), x["availability"], x["completeness"], x["source"]])
     daily = [["site", "day", "actual kWh", "expected kWh", "insolation kWh/m2"]]
-    for x in d["sites"]:
+    for x in ordered:
         for day, kwh, exp, irr in x["daily"]:
             daily.append([x["code"], day, kwh, exp, irr])
     outs = [["ticket", "site", "title", "reason", "detected (UTC)", "resolved (UTC)", "days", "kW lost", "estimated return", "status", "last action"]]
@@ -419,5 +457,5 @@ def workbook_sheets(d: Dict, names: Dict[str, str]) -> List[Tuple[str, List[List
     hse = [["occurred (UTC)", "site", "kind", "description", "actions", "reported to Prologis (UTC)", "within 24 h", "Safety Mojo"]]
     hse += [[h["occurred"], h["site"], h["kind"], h["description"], h["actions"], h["reported"],
              "" if h["on_time"] is None else ("yes" if h["on_time"] else "NO"), h["mojo"]] for h in d["hse"]]
-    return [("Portfolio", port), ("Sites", sites), ("Daily", daily), ("Outages over 3 days", outs), ("Alarms and O&M log", log),
+    return [("Portfolio", port)] + ([("By location", loc)] if places else []) + [("Sites", sites), ("Daily", daily), ("Outages over 3 days", outs), ("Alarms and O&M log", log),
             ("Work orders", wo), ("HSE", hse)]

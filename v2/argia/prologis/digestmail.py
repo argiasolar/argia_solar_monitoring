@@ -11,12 +11,17 @@ import html as _html
 from typing import Dict, List
 
 from argia.prologis import metering as M
+from argia.prologis import places as PL
 
 GROUPS = [("zero", "Inverters at zero", "Check on site or in Hark: the inverter gives nothing while the sun shines."),
           ("no_data", "No data", "Check the communication (router, gateway, power). Whether the plant produces is not known."),
           ("held", "Held at 0 % by the output limit", "The inverters are ordered to stand still. Check the export control and the meter, not the inverters."),
+          ("setting", "Limit or contract to check", "The meters show something else than the registry says. Ask who set the limit, or correct the registry."),
           ("low", "Makes less than it normally does", "Compared with the plant's own best days of the last 30 days, at the same sun."),
           ("other", "Other", "")]
+
+
+AL_SETTING = ("Export locked", "Fixed limit", "Exports, not registered")          # how argia.prologis.alarms starts these
 
 
 def group_of(a) -> str:
@@ -24,6 +29,8 @@ def group_of(a) -> str:
         return "no_data"
     if a["kind"] == "production_loss":
         return "held" if a["detail"].startswith("held") else "zero"
+    if a["kind"] == "underperformance" and a["detail"].startswith(AL_SETTING):
+        return "setting"
     return "low" if a["kind"] == "underperformance" else "other"
 
 
@@ -60,7 +67,12 @@ def build(c, rg, now_local: dt.datetime) -> Dict:
     name = lambda code: (rg.site(code).name if rg.site(code) else code)                          # noqa: E731
     rows: List[Dict] = [{"site": name(a["site_code"]), "code": a["site_code"], "group": group_of(a), "new": a["detected_utc"] > since,
                          "text": line(a, rg.site(a["site_code"]), now_local, first)} for a in AL.open_alarms(c)]
-    rows.sort(key=lambda r: r["site"])
+    pl = PL.Places(rg.sites)
+    rank = pl.rank()
+    for r in rows:
+        s = rg.site(r["code"])
+        r["city"], r["park"] = (pl.city(s), s.park or pl.city(s)) if s else ("Other", "Other")
+    rows.sort(key=lambda r: (rank.get(r["code"], 999), r["group"]))
     back = [{"site": name(a["site_code"]), "code": a["site_code"], "group": group_of(a), "text": f"solved {AL.to_local(a['cleared_utc']):%d %b, %H:%M}"}
             for a in c.execute("SELECT * FROM alarms WHERE cleared_utc>? AND sample=0 ORDER BY cleared_utc", (since,))]
     work = ""
@@ -78,22 +90,46 @@ def build(c, rg, now_local: dt.datetime) -> Dict:
 LABEL = {k: t for k, t, _ in GROUPS}
 
 
+def tree(rows: List[Dict]) -> List:
+    """[(city, [(park, [rows])])] in the order of the rows (v430: plants of one place stand together)."""
+    out: List = []
+    for r in rows:
+        if not out or out[-1][0] != r["city"]:
+            out.append((r["city"], []))
+        if not out[-1][1] or out[-1][1][-1][0] != r["park"]:
+            out[-1][1].append((r["park"], []))
+        out[-1][1][-1][1].append(r)
+    return out
+
+
+def counts(rows: List[Dict]) -> List:
+    """[(group, title, hint, how many)] of the groups that occur: the summary line."""
+    return [(k, t, h, n) for k, t, h in GROUPS for n in [sum(r["group"] == k for r in rows)] if n]
+
+
 def subject(d: Dict) -> str:
     n, b = len(d["new"]), len(d["back"])
     return (f"[ARGIA for Prologis] Alarms {d['day']:%d %b %Y}: " + (f"{n} new" if n else "nothing new") + (f", {b} solved" if b else "")
             + f", {len(d['known'])} still open")
 
 
+def _tree_text(rows: List[Dict]) -> List[str]:
+    out = []
+    for city, parks in tree(rows):
+        out += ["", f"{city.upper()} ({sum(len(rs) for _, rs in parks)})"]
+        for park, rs in parks:
+            out += [f"  {park}"] + [f"    - {r['site']}: {r['text']} [{LABEL[r['group']]}]" for r in rs]
+    return out
+
+
 def text(d: Dict, base_url: str) -> str:
     out = [f"ARGIA for Prologis - alarms {d['day']:%A %d %B %Y}", "", f"NEW SINCE YESTERDAY: {len(d['new']) or 'nothing'}"]
-    out += [f"- {r['site']}: {r['text']} [{LABEL[r['group']]}]" for r in d["new"]]
+    out += _tree_text(d["new"])
     if d["back"]:
         out += ["", f"SOLVED: {len(d['back'])}"] + [f"- {r['site']}: {LABEL[r['group']].lower()}, {r['text']}" for r in d["back"]]
     out += ["", f"STILL OPEN: {len(d['known'])}"]
-    for k, title, hint in GROUPS:
-        rs = [r for r in d["known"] if r["group"] == k]
-        if rs:
-            out += ["", f"{title} ({len(rs)})"] + ([hint] if hint else []) + [f"- {r['site']}: {r['text']}" for r in rs]
+    out += [f"  {n} x {title.lower()}. {hint}".rstrip() for _, title, hint, n in counts(d["known"])]
+    out += _tree_text(d["known"])
     out += [""] + [x for x in (d["work"], d["extra"]) if x] + [f"{base_url}/alarms/"]
     return "\n".join(out)
 
@@ -107,16 +143,21 @@ def page(d: Dict, base_url: str) -> str:
     def table(rs, tag=False):
         return '<table width="100%" cellpadding="0" cellspacing="0">' + "".join(
             f'<tr><td width="38%" style="{td}">{link(r)}</td><td style="{td}">{e(r["text"])}{f"<div style=font-size:11px;color:{MUTED}>{e(LABEL[r["group"]])}</div>" if tag else ""}</td></tr>' for r in rs) + "</table>"
+
+    def branches(rows):
+        out = ""
+        for city, parks in tree(rows):
+            out += f'<div style="background:#e3efed;color:{DEEP};font-size:14px;font-weight:700;padding:6px 8px;margin-top:14px">{e(city)} ({sum(len(rs) for _, rs in parks)})</div>'
+            for park, rs in parks:
+                out += f'<div style="background:#f4f8f7;color:{DEEP};font-size:12px;font-weight:700;padding:5px 8px 5px 16px">{e(park)}</div>' + table(rs, True)
+        return out
     h2 = lambda t, col=DEEP: f'<h2 style="font-size:15px;color:{col};margin:22px 0 4px">{t}</h2>'                                                 # noqa: E731
-    body = h2(f"New since yesterday: {len(d['new']) or 'nothing'}", "#b2443c" if d["new"] else "#3f7a1c") + (table(d["new"], True) if d["new"] else "")
+    body = h2(f"New since yesterday: {len(d['new']) or 'nothing'}", "#b2443c" if d["new"] else "#3f7a1c") + branches(d["new"])
     if d["back"]:
         body += h2(f"Solved: {len(d['back'])}", "#3f7a1c") + table(d["back"], True)
     body += h2(f"Still open: {len(d['known'])}")
-    for k, title, hint in GROUPS:
-        rs = [r for r in d["known"] if r["group"] == k]
-        if rs:
-            body += (f'<div style="font-size:13px;font-weight:700;color:{INK};margin-top:14px">{e(title)} ({len(rs)})</div>'
-                     f'<div style="font-size:11px;color:{MUTED};padding-bottom:3px">{e(hint)}</div>' + table(rs))
+    body += "".join(f'<div style="font-size:12px;padding:2px 0"><b>{n} · {e(title)}</b> <span style="color:{MUTED}">{e(hint)}</span></div>' for _, title, hint, n in counts(d["known"]))
+    body += branches(d["known"])
     foot = "".join(f'<p style="font-size:12px;color:#8a5a10">{e(x)}</p>' for x in (d["work"], d["extra"]) if x)
     return (f'<!doctype html><html><body style="margin:0;background:#f3f5f4;font-family:Arial,Helvetica,sans-serif;color:{INK}">'
             f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:18px 8px"><table role="presentation" width="680" cellpadding="0" cellspacing="0" style="max-width:680px;width:100%;background:#fff;border:1px solid {LINE};border-radius:12px">'

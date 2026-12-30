@@ -17,6 +17,7 @@ import html as _html
 from typing import Dict, List, Optional
 
 from argia.prologis import metering as M
+from argia.prologis import places as PL
 
 DEEP, TEAL, INK, MUTED, LINE = "#1B4D4A", "#23B2A9", "#14211f", "#6b7a78", "#e2e7e6"
 STATUS = {"ok": ("Producing", "#e8f5e0", "#3f7a1c"), "checking": ("ARGIA is checking", "#fdf0dc", "#8a5a10"),
@@ -32,6 +33,8 @@ def day_status(r: M.DayResult, connected: bool, kwp: float = 0.0, scheme: str = 
         return "not_connected"
     if not r.has_data or r.data_share < 0.10:
         return "no_data"
+    if r.mode == "building" and r.data_share >= M.PR_COMPLETE and str(scheme or "").upper() == M.ZERO_EXPORT:
+        return "ok" if r.availability is None or r.availability >= AVAIL_OK else "checking"      # v430: it made what the building used
     if r.kwh < 1.0 and r.data_share >= 0.5:
         return "checking"
     if r.data_share < M.PR_COMPLETE:                                  # v429: 3 kWh before a plant fell silent is not "Producing"
@@ -45,6 +48,7 @@ def day_status(r: M.DayResult, connected: bool, kwp: float = 0.0, scheme: str = 
 
 def build(rg, day: dt.date, now_local: dt.datetime) -> Dict:
     op = rg.operating
+    pl = PL.Places(rg.sites)
     rows: List[Dict] = []
     totals: Dict[dt.date, float] = {}
     same_now = same_ref = 0.0
@@ -59,12 +63,13 @@ def build(rg, day: dt.date, now_local: dt.datetime) -> Dict:
         ref = [d.kwh for d in h if d.has_data and d.data_share >= M.PR_COMPLETE and day - dt.timedelta(days=7) <= d.day < day]
         if whole and len(ref) >= 3:                                   # like with like: only plants measured then and now
             same_now, same_ref, same_n = same_now + r.kwh, same_ref + sum(ref) / len(ref), same_n + 1
-        limited = M.output_limited(s, h) or r.limited
+        limited = M.day_limited(s, r) if r.has_data else M.output_limited(s, h)
         pr = r.pr if r.has_data and r.irr_ok and not limited and r.data_share >= M.PR_COMPLETE else None
-        rows.append({"code": s.code, "name": s.name, "city": (s.market or s.city or "-").title(), "kwp": s.kwp, "kwh": r.kwh if r.has_data else None,
+        rows.append({"code": s.code, "name": s.name, "city": pl.city(s), "park": s.park or pl.city(s), "kwp": s.kwp, "kwh": r.kwh if r.has_data else None,
                      "irr": r.irr_kwh_m2 if r.has_data and r.irr_ok and r.irr_kwh_m2 > 0 else None, "pr": pr, "limited": limited,
                      "temp": r.temp_max, "whole": whole, "status": day_status(r, M.live(s, now_local, i, len(op)).now is not None, s.kwp, s.scheme)})
-    rows.sort(key=lambda x: (x["city"], x["name"]))
+    rank = pl.rank()
+    rows.sort(key=lambda x: rank[x["code"]])
     avg = lambda v: sum(v) / len(v) if v else None                                    # noqa: E731
     cities = []
     for c in sorted({x["city"] for x in rows}):
@@ -79,8 +84,19 @@ def build(rg, day: dt.date, now_local: dt.datetime) -> Dict:
             "irr": avg([x["irr"] for x in rows if x["irr"] is not None]),
             "pr": sum(x["kwh"] for x in p) / sum(x["kwp"] * x["irr"] for x in p) if p else None, "pr_plants": len(p),
             "plants": len(rows), "with_data": sum(x["whole"] for x in rows), "co2_t": tot * M.CO2_KG_PER_KWH / 1000.0,
+            "tree": [(c.name, group([x for x in rows if x["code"] in {s.code for s in c.sites}]),
+                      [(p.name, group(xs), xs) for p in c.children for xs in [[x for x in rows if x["code"] in {s.code for s in p.sites}]] if xs])
+                     for c in pl.root.children if any(s.code == x["code"] for s in c.sites for x in rows)],
             "days": [(d, totals.get(d)) for d in (day - dt.timedelta(days=k) for k in range(13, -1, -1))],
             "warning": "" if age_h <= STALE_H else f"The last reading from the plants is {age_h:.0f} hours old. The figures may be incomplete."}
+
+
+def group(xs: List[Dict]) -> Dict:
+    """The summary of a park or a city: energy, kWh per kWp of the plants with data, PR of the plants that have one."""
+    p, w = [x for x in xs if x["pr"] is not None], [x for x in xs if x["kwh"] is not None]
+    kwp = sum(x["kwp"] for x in w)
+    return {"plants": len(xs), "with_data": sum(x["whole"] for x in xs), "kwp": sum(x["kwp"] for x in xs), "kwh": sum(x["kwh"] for x in w) if w else None,
+            "yield": sum(x["kwh"] for x in w) / kwp if kwp else None, "pr": sum(x["kwh"] for x in p) / sum(x["kwp"] * x["irr"] for x in p) if p else None}
 
 
 def _n(v: Optional[float], d: int = 0, unit: str = "") -> str:
@@ -108,10 +124,16 @@ def text(d: Dict, base_url: str, only: str = "") -> str:
     for c in d["cities"]:
         out.append(f"{c['city']}: {c['kwh'] / 1000:.1f} MWh, sun {_n(c['irr'], 1)} kWh/m2, {_n(c['temp'])} C, {c['with_data']} of {c['plants']} plants with a full day of data")
     out.append("")
-    for x in d["rows"]:
-        out.append(f"- {x['name']} ({x['city']}): {_n(x['kwh'])} kWh, PR {_pr(x)}, {STATUS[x['status']][0]}")
+    for city, cg, parks in d["tree"]:
+        out += [f"{city.upper()} - {_sum_txt(cg)}"]
+        for park, pg, xs in parks:
+            out += [f"  {park} - {_sum_txt(pg)}"] + [f"    - {x['name']}: " + ("" if x["kwh"] is None else f"{_n(x['kwh'])} kWh, PR {_pr(x)}, ") + f"{STATUS[x['status']][0]}" for x in xs]
     out += ["", f"{base_url}/", ""] + ([PREVIEW % only] if only else [])
     return "\n".join(out)
+
+
+def _sum_txt(z: Dict) -> str:
+    return ("no data, " if z["kwh"] is None else f"{_n(z['kwh'])} kWh, ") + f"{z['with_data']} of {z['plants']} plants with a full day of data" + ("" if z["pr"] is None else f", PR {z['pr'] * 100:.0f} %")
 
 
 PREVIEW = "Test phase: this e-mail goes only to %s. It is the version Prologis would receive; faults and alarms are in ARGIA's own alarm digest."
@@ -136,12 +158,20 @@ def page(d: Dict, base_url: str, only: str = "") -> str:
     cities = "".join(f'<tr><td style="{td}"><b>{e(c["city"])}</b></td><td style="{td}{n}">{c["kwh"] / 1000:.1f}</td><td style="{td}{n}">{_n(c["irr"], 1)}</td>'
                      f'<td style="{td}{n}">{_n(c["temp"], 0, " °C")}</td><td style="{td}{n}">{c["with_data"]} of {c["plants"]}</td></tr>' for c in d["cities"])
     rows = ""
-    for x in d["rows"]:
-        lab, bg, fg = STATUS[x["status"]]
-        rows += (f'<tr><td style="{td}"><a href="{e(base_url)}/sites/{e(x["code"])}/" style="color:{DEEP};text-decoration:none"><b>{e(x["name"])}</b></a>'
-                 f'<div style="font-size:11px;color:{MUTED}">{e(x["city"])} · {_n(x["kwp"])} kWp</div></td><td style="{td}{n}">{_n(x["kwh"])}</td>'
-                 f'<td style="{td}{n}">{_n(x["kwh"] / x["kwp"] if x["kwh"] is not None and x["kwp"] else None, 1)}</td><td style="{td}{n}">{_pr(x)}</td>'
-                 f'<td style="{td}{n}"><span style="background:{bg};color:{fg};border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700">{lab}</span></td></tr>')
+    sums = lambda name, z, bg, pad, size: (f'<tr style="background:{bg}"><td style="{td};padding-left:{pad}px;font-size:{size}px"><b style="color:{DEEP}">{e(name)}</b></td><td style="{td}{n}"><b>{_n(z["kwh"])}</b></td>'      # noqa: E731
+                                           f'<td style="{td}{n}"><b>{_n(z["yield"], 1)}</b></td><td style="{td}{n}"><b>{"-" if z["pr"] is None else format(z["pr"] * 100, ".0f") + " %"}</b></td>'
+                                           f'<td style="{td}{n};font-size:11px;color:{MUTED}">{z["with_data"]} of {z["plants"]}</td></tr>')
+    for city, cg, parks in d["tree"]:
+        rows += sums(city, cg, "#e3efed", 8, 14)
+        for park, pg, xs in parks:
+            rows += sums(park, pg, "#f4f8f7", 18, 13)
+            for x in xs:
+                lab, bg, fg = STATUS[x["status"]]
+                rows += (f'<tr><td style="{td};padding-left:30px"><a href="{e(base_url)}/sites/{e(x["code"])}/" style="color:{DEEP};text-decoration:none">{e(x["name"])}</a>'
+                         f'<div style="font-size:11px;color:{MUTED}">{_n(x["kwp"])} kWp</div></td><td style="{td}{n}">{_n(x["kwh"])}</td>'
+                         f'<td style="{td}{n}">{_n(x["kwh"] / x["kwp"] if x["kwh"] is not None and x["kwp"] else None, 1)}</td><td style="{td}{n}">{_pr(x)}</td>'
+                         f'<td style="{td}{n}"><span style="background:{bg};color:{fg};border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700">{lab}</span></td></tr>')
+    rows += sums(f"Total, {d['plants']} plants", group(d["rows"]), "#d3e6e3", 8, 14)
     h2 = f'style="font-size:15px;color:{DEEP};margin:22px 0 6px"'
     warn = f'<p style="background:#fdf0dc;color:#8a5a10;border-radius:8px;padding:9px 12px;font-size:13px">{e(d["warning"])}</p>' if d["warning"] else ""
     return (f'<!doctype html><html><body style="margin:0;background:#f3f5f4;font-family:Arial,Helvetica,sans-serif;color:{INK}">'

@@ -152,11 +152,11 @@ def test_no_reminder_for_a_month_before_the_first_reading(db):
 
 
 def test_the_comparison_uses_the_same_plants(monkeypatch):
-    a, b = types.SimpleNamespace(code="A", name="A", kwp=600.0, scheme="", market="M", city="C", lat=19.6, lon=-99.0), None
+    a, b = types.SimpleNamespace(code="A", name="A", kwp=600.0, scheme="", market="M", city="C", park="P", lat=19.6, lon=-99.0), None
     b = types.SimpleNamespace(**{**a.__dict__, "code": "B", "name": "B"})
     hist = {"A": days([0.7] * 8), "B": days([0.7] * 7 + [0.7])}
     hist["B"][-1] = dataclasses.replace(hist["B"][-1], kwh=3.0, completeness=0.0)        # B fell silent
     fake = types.SimpleNamespace(history=lambda code, kwp, end, n: hist[code], live=lambda s, now: types.SimpleNamespace(now={}), status=lambda: {"refresh_ts": "0"})
     monkeypatch.setattr(M, "_PROVIDER", fake)
-    d = PM.build(types.SimpleNamespace(operating=[a, b]), dt.date(2026, 12, 30), dt.datetime(2026, 12, 31, 7, 30))
+    d = PM.build(types.SimpleNamespace(sites=[a, b], operating=[a, b]), dt.date(2026, 12, 30), dt.datetime(2026, 12, 31, 7, 30))
     assert d["vs7"] == pytest.approx(0.0) and d["n7"] == 1 and d["with_data"] == 1       # not "-50 %"

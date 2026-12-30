@@ -187,8 +187,8 @@ def test_workbook(c):
     wb = openpyxl.load_workbook(io.BytesIO(XL.workbook(MR.workbook_sheets(d, {s.code: s.name for s in RG.sites}))))
     assert wb.sheetnames == ["Portfolio", "Sites", "Daily", "Outages over 3 days", "Alarms and O&M log", "Work orders", "HSE"]
     sites = list(wb["Sites"].iter_rows(min_row=2, values_only=True))
-    assert len(sites) == 7 and sum(r[3] for r in sites) == pytest.approx(d["portfolio"]["kwh"], abs=0.5)
-    assert sites[0][1] == "Parque Norte Bldg 1"
+    assert len(sites) == 7 and sum(r[5] for r in sites) == pytest.approx(d["portfolio"]["kwh"], abs=0.5)
+    assert {r[3] for r in sites} == {s.name for s in RG.sites if s.operating}
     assert wb["Daily"].max_row == 1 + 7 * 30 and wb["Outages over 3 days"].max_row == 2
     port = {r[0]: r[1] for r in wb["Portfolio"].iter_rows(min_row=2, values_only=True)}
     assert port["availability guarantee"] == 0.98 and port["month"] == "2026-09"

@@ -24,12 +24,20 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from argia.prologis import diagnose as DG                  # noqa: E402
 from argia.prologis import hark as H                       # noqa: E402
 from argia.prologis import measured as MS                  # noqa: E402
 from argia.prologis import registry as R                   # noqa: E402
 
 DEFAULT_DB = "/opt/argia/prologis/hark.db"
 LOCK_TRIES, LOCK_WAIT = 80, 15               # up to 20 minutes
+
+
+def diagnose(c, sites, touched, today: dt.date) -> int:
+    """v430 - held back or free, for every finished day that was read again."""
+    n = sum(DG.store(c, [s], sorted(d for d in touched.get(s.code, ()) if d < today)) for s in sites)
+    c.commit()
+    return n
 
 
 def main(argv=None, client=None, now=None) -> int:
@@ -78,7 +86,8 @@ def main(argv=None, client=None, now=None) -> int:
         today = H.mx_day(now)
         if a.derive:
             days = {a.derive + dt.timedelta(days=i) for i in range((today - a.derive).days + 1)}
-            print(f"derived {MS.derive(c, sites, {x: days for x in codes}, now)} plant days")
+            print(f"derived {MS.derive(c, sites, {x: days for x in codes}, now)} plant days, "
+                  f"{diagnose(c, sites, {x: days for x in codes}, today)} with a finding on the output mode")
             return 0
         api = client or H.Client(os.environ.get("HARK_API_KEY", ""))
         t0 = time.time()
@@ -100,6 +109,7 @@ def main(argv=None, client=None, now=None) -> int:
         else:
             touched = H.backfill(c, api, a.backfill, today, **({"table": {"inverter": ()}, "strings": True} if a.strings_only else {"strings": a.strings}))
         n = MS.derive(c, sites, touched, time.time() if client is None else now)
+        diagnose(c, sites, touched, today)
         print(f"{dt.datetime.now(dt.timezone.utc) + H.MX:%Y-%m-%d %H:%M} MX: {len(touched)} plants, {n} plant days, {api.calls} requests, "
               f"{H.meta(c, 'refresh_errors', '0')} errors, {time.time() - t0:.0f} s")
         return 0

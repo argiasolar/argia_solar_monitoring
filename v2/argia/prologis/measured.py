@@ -283,9 +283,10 @@ class Measured:
         c = self._c()
         try:
             r = c.execute("SELECT * FROM pl_day WHERE code=? AND day=?", (code, day.isoformat())).fetchone()
+            g = _diag(c, code, day, day)
         finally:
             c.close()
-        return _result(r, kwp, day, series)
+        return _result(r, kwp, day, series, g.get(day.isoformat()))
 
     def history(self, code: str, kwp: float, end: dt.date, days: int) -> List[M.DayResult]:
         """Every day end-days+1 .. end since the platform's first measured day; a day without data says so."""
@@ -296,12 +297,14 @@ class Measured:
             rows = {r["day"]: r for r in c.execute(
                 "SELECT code, day, kwh, irr, irr_kind, irr_check, avail, completeness, limited, temp_max, temp_avg, soiling, meter_kwh, inverters, "
                 "NULL AS series, updated FROM pl_day WHERE code=? AND day>=? AND day<=?", (code, a.isoformat(), end.isoformat()))}
+            g = _diag(c, code, a, end)
         finally:
             c.close()
         if f is None:
             return []
         a = max(a, dt.date.fromisoformat(f))
-        return [_result(rows.get((a + dt.timedelta(days=i)).isoformat()), kwp, a + dt.timedelta(days=i), False) for i in range((end - a).days + 1)]
+        dd = [a + dt.timedelta(days=i) for i in range((end - a).days + 1)]
+        return [_result(rows.get(d.isoformat()), kwp, d, False, g.get(d.isoformat())) for d in dd]
 
     def now(self, code: str) -> Optional[Dict]:
         c = self._c()
@@ -326,7 +329,7 @@ class Measured:
         elif not fresh:
             st = "comm_loss"
         elif n["down"] and len(n["down"]) >= n["n_inv"] - len(n["silent"]):
-            st = "not_producing"
+            st = "limited" if self.nothing_to_feed(site.code, n, now_local.date()) else "not_producing"
         elif n["down"]:
             st = "inverter_fault"
         else:
@@ -335,6 +338,18 @@ class Measured:
         seen = None if last is None else (last.strftime("%H:%M") if last.date() == now_local.date() else last.strftime("%d %b %Y %H:%M"))
         return M.LiveState(site.code, M.MEASURED, st, kw, r.kwh, r.expected_kwh, r.pr, seen, now=dict(n, age_min=age, has_today=r.has_data, sun_today=r.irr_kwh_m2 if r.has_data and r.irr_ok else None,
                                     limited_today=r.limited, soiling=r.soiling))
+
+    def nothing_to_feed(self, code: str, n: Dict, today: dt.date) -> bool:
+        """v430: every inverter is ordered to stand still, and yesterday the grid meter showed that this was right (a
+        building that uses almost nothing). Then it is neither a fault nor an alarm."""
+        if not n["down"] or not all(d.get("held") for d in n["down"]):
+            return False
+        c = self._c()
+        try:
+            r = _diag(c, code, today - dt.timedelta(days=1), today - dt.timedelta(days=1)).get((today - dt.timedelta(days=1)).isoformat())
+        finally:
+            c.close()
+        return bool(r) and r["mode"] == "building"
 
     def irradiance(self, site, day: dt.date) -> List[Tuple[str, float]]:
         """[(HH:MM, W/m2)] - the plant's sensor, or the clear sky where it has none (the MSA counts sunny hours)."""
@@ -429,13 +444,23 @@ class Measured:
         exp = None if n["irr"] is None else site.kwp * M.PR_TARGET * n["irr"] / 1000.0
         since = "" if not n["last_ts"] else f"{(dt.datetime.fromtimestamp(n['last_ts'], dt.timezone.utc) + M.MX_OFFSET):%d %b %Y %H:%M}"
         fresh = n["age_min"] is not None and n["age_min"] <= STALE_MIN
+        if x.status == "limited":
+            n = dict(n, down=[])
         return AL.Snapshot(site.code, site.kwp, el > 5, x.kw_now if fresh else None, exp, "clear_sky", n["age_min"],
                            inverters_down=tuple((f"{d['n']} (at zero since {d['since']})", round(kwi, 1)) for d in n["down"]) if fresh else (),
                            comm_limit_min=STALE_MIN, last_data=since,
                            held_by_limit=bool(n["down"]) and all(d.get("held") for d in n["down"]))
 
 
-def _result(r, kwp: float, day: dt.date, series: bool) -> M.DayResult:
+def _diag(c, code: str, a: dt.date, b: dt.date) -> Dict[str, sqlite3.Row]:
+    """Mode and facts per day; {} on a store made before v430 (its first refresh adds the table)."""
+    try:
+        return {r["day"]: r for r in c.execute("SELECT day, mode, facts FROM pl_diag WHERE code=? AND day>=? AND day<=?", (code, a.isoformat(), b.isoformat()))}
+    except sqlite3.OperationalError:
+        return {}
+
+
+def _result(r, kwp: float, day: dt.date, series: bool, g=None) -> M.DayResult:
     if r is None or r["kwh"] is None:
         return M.DayResult(day, 0.0, 0.0, 0.0, None, None, None, [], has_data=False, completeness=0.0)
     irr = r["irr"]
@@ -448,7 +473,8 @@ def _result(r, kwp: float, day: dt.date, series: bool) -> M.DayResult:
         ser = [(H.slot_hhmm(i), kw[i]) for i in range(end) if "05:30" <= H.slot_hhmm(i) <= "20:00"]
     return M.DayResult(day, round(r["kwh"], 1), round(irr or 0.0, 3), round(kwp * M.PR_TARGET * irr, 1) if ok else 0.0,
                        r["avail"], None if pr is None else round(pr, 3), None, ser, has_data=True, completeness=r["completeness"],
-                       limited=(r["limited"] or 0.0) >= LIMITED_DAY, irr_ok=ok, irr_check=r["irr_check"], temp_max=r["temp_max"], soiling=r["soiling"])
+                       limited=(r["limited"] or 0.0) >= LIMITED_DAY, irr_ok=ok, irr_check=r["irr_check"], temp_max=r["temp_max"], soiling=r["soiling"],
+                       mode=(g["mode"] or None) if g else None, facts=json.loads(g["facts"]) if g else None)
 
 
 def provider(path: str) -> Optional[Measured]:

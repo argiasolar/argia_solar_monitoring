@@ -141,6 +141,8 @@ class DayResult:
     irr_check: str = ""
     temp_max: Optional[float] = None
     soiling: Optional[float] = None
+    mode: Optional[str] = None                    # v430: free | building | fixed | held (argia.prologis.diagnose); None = not known
+    facts: Optional[dict] = None
 
     @property
     def data_share(self) -> float:
@@ -233,20 +235,38 @@ PR_COMPLETE = 0.90                    # a day's PR counts with at least this sha
 ZERO_EXPORT = "ZERO EXPORT"
 
 
+LIMITED_MODES = ("building", "fixed", "held")
+
+
+def true_mode(site, d: DayResult) -> Optional[str]:
+    """The day's measured mode. A zero export plant with an active limit is held back also on a day it mostly follows the sun."""
+    return "building" if d.mode == "free" and d.limited and str(getattr(site, "scheme", "") or "").upper() == ZERO_EXPORT else d.mode
+
+
+def day_limited(site, d: DayResult) -> bool:
+    """The plant made what the building uses that day, not what the sun gives: its PR says nothing about its health.
+    v430: what the instruments say goes first (argia.prologis.diagnose); else the contract, else the inverters' limit."""
+    if _PROVIDER is None:
+        return False
+    if d.mode:
+        return true_mode(site, d) in LIMITED_MODES
+    return d.limited or str(getattr(site, "scheme", "") or "").upper() == ZERO_EXPORT
+
+
 def output_limited(site, h: Sequence[DayResult]) -> bool:
-    """The plant makes what the building uses, not what the sun gives: a zero export contract, or a limit measured on
-    half of its days. Its PR says nothing about its health."""
+    """Is the plant held back now: on its last day that tells (a day with a measured mode before the others)?"""
     if _PROVIDER is None:
         return False
     d = [x for x in h if x.has_data]
-    return str(getattr(site, "scheme", "") or "").upper() == ZERO_EXPORT or (bool(d) and sum(x.limited for x in d) * 2 >= len(d))
+    last = next((x for x in reversed(d) if x.mode), d[-1] if d else None)
+    return str(getattr(site, "scheme", "") or "").upper() == ZERO_EXPORT if last is None else day_limited(site, last)
 
 
 @dataclass
 class Summary:
     days: int                        # days with data
     kwh: float
-    irr: float                       # sun of the days that count for the PR
+    irr: float                       # sun of the days that count for the PR (complete data, output not held back)
     pr_kwh: float                    # energy of the same days
     pr: Optional[float]
     availability: Optional[float]
@@ -256,7 +276,7 @@ class Summary:
 def summarize(site, h: Sequence[DayResult]) -> Summary:
     """Several days of one plant. A day without data is not a day with zero."""
     d = [x for x in h if x.has_data]
-    p = [x for x in d if x.irr_ok and x.irr_kwh_m2 > 0 and (x.completeness is None or x.completeness >= PR_COMPLETE)]
+    p = [x for x in d if x.irr_ok and x.irr_kwh_m2 > 0 and not day_limited(site, x) and (x.completeness is None or x.completeness >= PR_COMPLETE)]
     av = [x.availability for x in d if x.availability is not None]
     irr, e = sum(x.irr_kwh_m2 for x in p), sum(x.kwh for x in p)
     return Summary(len(d), sum(x.kwh for x in d), irr, e, e / (site.kwp * irr) if irr and site.kwp else None,
@@ -320,11 +340,17 @@ def site_stats(sites: Sequence, now_local: dt.datetime, days: int = 30) -> List[
             h = history(s, yday, days, i, n)
             m = summarize(s, h)
             row.update(kw=x.kw_now or 0.0, kwh=x.kwh_today, e30=m.kwh, on=x.kw_now is not None,
-                       irr_kwp=0.0 if m.limited else m.irr * s.kwp, epr=0.0 if m.limited else m.pr_kwh,
+                       irr_kwp=m.irr * s.kwp, epr=m.pr_kwh,
                        av=m.availability or 0.0, avk=0.0 if m.availability is None else s.kwp, pr=m.pr, lim=m.limited, days=m.days,
-                       alert=x.status in ALERT_STATUS)
+                       alert=x.status in ALERT_STATUS, today=_PROVIDER is None or bool(x.now and x.now.get("has_today")))
         out.append(row)
     return out
+
+
+def day_yield(rows: Sequence[Dict]) -> Optional[float]:
+    """kWh per kWp and day over the days with data of the given site_stats rows."""
+    w = sum(r["kwp"] * r.get("days", 0) for r in rows if r["op"])
+    return sum(r["e30"] for r in rows if r["op"]) / w if w else None
 
 
 def selection_kpis(rows: Sequence[Dict]) -> Dict[str, float]:

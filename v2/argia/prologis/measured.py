@@ -448,7 +448,7 @@ class Measured:
             n = dict(n, down=[])
         return AL.Snapshot(site.code, site.kwp, el > 5, x.kw_now if fresh else None, exp, "clear_sky", n["age_min"],
                            inverters_down=tuple((f"{d['n']} (at zero since {d['since']})", round(kwi, 1)) for d in n["down"]) if fresh else (),
-                           comm_limit_min=STALE_MIN, last_data=since,
+                           comm_limit_min=STALE_MIN, last_data=since, inverters_known=fresh,
                            held_by_limit=bool(n["down"]) and all(d.get("held") for d in n["down"]))
 
 

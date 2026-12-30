@@ -391,3 +391,30 @@ def test_the_mail_treats_a_right_zero_export_day_as_producing():
     assert r.mode == "building" and PM.day_status(r, True, KWP, "ZERO EXPORT") == "ok"
     r.kwh = 0.0
     assert PM.day_status(r, True, KWP, "ZERO EXPORT") == "ok" and PM.day_status(r, True, KWP, "NET METERING") == "checking"
+
+
+def test_an_inverter_that_is_back_closes_its_alarm(env):
+    """v431: on measured plants "inverters at zero" stayed open for ever, also after the repair."""
+    env[0].metering_source()
+    c, rg = _db(env), R.load(str(env[2] / "registry.json"))
+    s = rg.site("TST001")
+    hc = H.connect(str(env[2] / "hark.db"))
+    is_open = lambda: any(a["kind"] == "production_loss" for a in AL.open_alarms(c, "TST001"))       # noqa: E731
+
+    def run_(n):
+        for _ in range(n):
+            f, ev = AL.evaluate(M.provider().snapshot(s, NOW))
+            AL.apply(c, M.provider().snapshot(s, NOW), "2026-12-10 20:00:00", f, ev, AL.RunResult())
+    run_(1)
+    assert is_open()                                                                     # inverter_4 is dead
+    was = hc.execute("SELECT down, last_ts FROM pl_now WHERE code='TST001'").fetchone()
+    hc.execute("UPDATE pl_now SET down='[]', last_ts=last_ts-7200 WHERE code='TST001'")
+    hc.commit()
+    run_(3)
+    assert is_open()                                                                     # silent: nobody knows, it stays
+    hc.execute("UPDATE pl_now SET last_ts=? WHERE code='TST001'", (was["last_ts"],))
+    hc.commit()
+    run_(1)
+    assert is_open()                                                                     # one clean run is not enough
+    run_(1)
+    assert not is_open()

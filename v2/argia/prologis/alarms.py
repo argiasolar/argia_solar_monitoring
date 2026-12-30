@@ -276,6 +276,7 @@ class Snapshot:
     inverters_down: Tuple[Tuple[str, float], ...] = ()   # (tag, DC kW behind it)
     sample: bool = False
     comm_limit_min: float = 30.0               # v427: measured plants are read every 20 minutes and alarm after 60
+    inverters_known: bool = False              # v431: each inverter was judged, so "none down" may close an alarm
     held_by_limit: bool = False                # v429: every inverter at zero is ordered to stand still (output limit)
     last_data: str = ""                        # when the site was last heard, for the text of the alarm
 
@@ -331,7 +332,7 @@ def evaluate(s: Snapshot) -> Tuple[List[Finding], Set[str]]:
             if s.kw < 0.6 * s.kw_expected:
                 lost = round(s.kw_expected - s.kw, 1)
                 why = f"{s.kw:.0f} kW against {s.kw_expected:.0f} kW expected"
-        if s.inverters_down or (s.basis in ("irradiance", "sample") and s.kw_expected is not None):
+        if s.inverters_down or s.inverters_known or (s.basis in ("irradiance", "sample") and s.kw_expected is not None):
             ev.add("production_loss")
         if lost is not None and lost >= 1.0:
             if s.held_by_limit:                   # an order, not a breakdown: a warning, no mail at night

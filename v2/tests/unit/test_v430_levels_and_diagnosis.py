@@ -207,7 +207,7 @@ def fill(env, fs, prs=None):
 
 
 def tiles(h):
-    return re.findall(r'<div class="v"[^>]*>([^<]*)<small>', h.split('class="hero"')[1].split("</div></div></div></div>")[0])
+    return re.findall(r'<(?:div|span) class="v"[^>]*>([^<]*)<small>', h.split('class="hero"')[1].split('class="kpx"')[0].split("</div></div></div></div>")[0])
 
 
 def total(h):

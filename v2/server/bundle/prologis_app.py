@@ -74,7 +74,7 @@ import unicodedata
 import sys
 import time
 import zipfile
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from flask import Flask, Response, abort, g, redirect, request, send_file, stream_with_context
 
@@ -1125,8 +1125,17 @@ def _energy(kwh: Optional[float], big: bool) -> Tuple[str, str]:
     return (UI.num(None if kwh is None else kwh / 1000, 2), "MWh") if big else (UI.num(kwh, 0), "kWh")
 
 
-def summary_kpis(rows: List[Dict], n_tk: int, n_ord: int, tt, now: dt.datetime) -> str:
-    """The tiles at the top of every level. ``rows``: M.site_stats of the plants shown."""
+def _shares(groups, key: str, text, tt) -> str:
+    """"Cuautitlan 1.4 MW, Monterrey 0.3 MW": the parts of a total, the largest first."""
+    v = sorted(((sum(r[key] for r in rs if r["op"]), name) for name, rs in groups), reverse=True)
+    v = [(x, name) for x, name in v if x > 0]
+    rest = f' {tt("and", "y")} {len(v) - 6} {tt("more", "más")}' if len(v) > 6 else ""
+    return ", ".join(f"{UI.e(name)} {text(x)}" for x, name in v[:6]) + rest + "." if v else ""
+
+
+def summary_kpis(rows: List[Dict], n_tk: int, n_ord: int, tt, now: dt.datetime, groups: Optional[Sequence[Tuple[str, List[Dict]]]] = None) -> str:
+    """The tiles at the top of every level. ``rows``: M.site_stats of the plants shown. On the overview each tile opens its
+    explanation below; ``groups``: (name, rows) of the places one step down, for the parts of a total. None: plain tiles."""
     k = M.selection_kpis(rows)
     real, big = M.real(), k["kwp"] >= 1000
     first = M.provider().status()["first_day"] if real else ""
@@ -1146,14 +1155,38 @@ def summary_kpis(rows: List[Dict], n_tk: int, n_ord: int, tt, now: dt.datetime) 
     av = "-" if real and not sum(r["avk"] for r in op) else f'{k["availability_30d"] * 100:.2f}'
     al = f'{k["alerts"]} {tt("live alerts", "alertas en vivo")} · ' if argia_user() or not real else ""
     send = (tt("sending data", "enviando datos") if k["reporting"] else tt("no data now", "sin datos ahora")) if real and len(rows) == 1 else f'{k["reporting"]} {tt("of", "de")} {k["operating"]} {tt("plants sending data", "plantas enviando datos")}' if real else f'{tt("of", "de")} {UI.num(k["kwp_operating"] / 1000, 2)} MWp'
-    tile = lambda lbl, v, u, d, i="": f'<div class="kpi"><div class="l">{lbl}</div><div class="v"{f" id={i}" if i else ""}>{v}<small>{u}</small></div><div class="d">{d}</div></div>'      # noqa: E731
-    return ('<div class="kpis">'
-            + tile(tt("Power now", "Potencia ahora"), *kw, send, "kw")
-            + tile(tt("Energy today", "Energía hoy"), *today, tt("so far", "hasta ahora"), "kwh")
-            + tile(period, *e30, f'{UI.num(k["co2_t_30d"], 0)} t CO₂ {tt("avoided", "evitadas")}' + (f' · {y:.2f} kWh/kWp·d' if y else ""))
-            + tile(tt("Availability 30 d", "Disponibilidad 30 d"), av, "%", tt("inverters producing when the sun shines", "inversores produciendo cuando hay sol") if real else tt("MSA method, >150 W/m²", "Método MSA, >150 W/m²"))
-            + tile("Performance ratio", "-" if no_pr else f'{k["pr_30d"] * 100:.1f}', "%", pr_sub)
-            + tile(tt("Open tickets", "Tickets abiertos"), str(n_tk), "", f'{al}{n_ord} {tt("service orders", "órdenes de servicio")}') + "</div>")
+    says: List[str] = []
+
+    def tile(lbl, v, u, d, more, i=""):
+        if groups is None:
+            return f'<div class="kpi"><div class="l">{lbl}</div><div class="v"{f" id={i}" if i else ""}>{v}<small>{u}</small></div><div class="d">{d}</div></div>'
+        says.append(more)
+        n = len(says)
+        return (f'<button type="button" class="kpi" aria-expanded="{"true" if n == 2 else "false"}" aria-controls="kpx{n}"><span class="l">{lbl}</span>'
+                f'<span class="v"{f" id={i}" if i else ""}>{v}<small>{u}</small></span><span class="d">{d}</span></button>')
+    pw = lambda x: f"{UI.num(x / 1000, 2)} MW" if x >= 1000 else f"{UI.num(x, 0)} kW"                       # noqa: E731
+    go = lambda url, txt: f'<a class="btn sm" href="{url}">{txt}</a>'                                    # noqa: E731
+    x_pr = (tt("There is no number to show: ", "No hay un valor que mostrar: ") + pr_sub + "." if no_pr else
+            tt("Energy made against what the measured sun would give with no losses, over the 30 days up to yesterday. Heat, wiring and inverters always take a part, so about 80% is usual.",
+               "Energía producida contra la que daría el sol medido sin ninguna pérdida, en los 30 días hasta ayer. El calor, el cableado y los inversores siempre toman una parte, así que lo usual es cerca de 80%.")
+            + (f' {tt("It covers", "Incluye")} {pr_sub}.' if real and len(rows) > 1 else ""))
+    out = ('<div class="kpis">'
+            + tile(tt("Power now", "Potencia ahora"), *kw, send, _shares(groups or (), "kw", pw, tt) or f"{send}.", "kw")
+            + tile(tt("Energy today", "Energía hoy"), *today, tt("so far", "hasta ahora"),
+                   _shares(groups or (), "kwh", kwh_text, tt) or tt("What the inverters' counters added since midnight.", "Lo que sumaron los contadores de los inversores desde la medianoche."), "kwh")
+            + tile(period, *e30, f'{UI.num(k["co2_t_30d"], 0)} t CO₂ {tt("avoided", "evitadas")}' + (f' · {y:.2f} kWh/kWp·d' if y else ""),
+                   tt("Energy of the period up to yesterday.", "Energía del periodo hasta ayer.") + f' {tt("It avoided", "Evitó")} {UI.num(k["co2_t_30d"], 0)} t CO₂.'
+                   + (f' {tt("Each kWp made", "Cada kWp produjo")} {y:.2f} kWh {tt("a day on average.", "por día en promedio.")}' if y else ""))
+            + tile(tt("Availability 30 d", "Disponibilidad 30 d"), av, "%", tt("inverters producing when the sun shines", "inversores produciendo cuando hay sol") if real else tt("MSA method, >150 W/m²", "Método MSA, >150 W/m²"),
+                   tt("Share of the time the inverters were producing while the sun was above 150 W/m², over the 30 days up to yesterday. Moments without data are not counted.",
+                      "Parte del tiempo en que los inversores produjeron con el sol arriba de 150 W/m², en los 30 días hasta ayer. Los momentos sin datos no cuentan."))
+            + tile(tt("Performance ratio 30 days", "Performance ratio 30 días"), "-" if no_pr else f'{k["pr_30d"] * 100:.1f}', "%", pr_sub, x_pr)
+            + tile(tt("Open tickets", "Tickets abiertos"), str(n_tk), "", f'{al}{n_ord} {tt("service orders", "órdenes de servicio")}',
+                   f'{n_tk} {tt("open tickets", "tickets abiertos")}, {n_ord} {tt("service orders", "órdenes de servicio")}' + (f', {k["alerts"]} {tt("live alerts", "alertas en vivo")}' if al else "") + "."
+                   + "</span><span>" + (go("#alerts", tt("Go to alerts", "Ir a las alertas")) + " " if al and k["alerts"] and groups else "") + go("/tickets/", tt("Tickets", "Tickets"))) + "</div>")
+    if groups is None:
+        return out
+    return out + '<div class="kpx" aria-live="polite">' + "".join(f'<div id="kpx{i}"{"" if i == 2 else " hidden"}><span>{x}</span></div>' for i, x in enumerate(says, 1)) + "</div>" + UI.KPI_JS
 
 
 def _perf_cells(rows: List[Dict], tt, one: bool) -> str:
@@ -1354,7 +1387,7 @@ def home():
         energy, curve = power_card_parts(rg, full, rows, lv, now, tt)
     else:
         curve = UI.area_chart(sorted(agg.items()), sorted(exp.items())[::3], unit="kW", tip=curve_tip(tt))
-    alerts_card = f"""<div class="card"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div>"""
+    alerts_card = f"""<div class="card" id="alerts"><h2>{tt("Live alerts", "Alertas en vivo")}<span class="r"><a href="/alarms/">{tt("Alarms", "Alarmas")} ›</a> · <a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2><table class="t">{al}</table></div>"""
     if real:
         second = (f'<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{energy}{curve}{source_note(tt)}</div>'
                   + state_card(rg, lv, tt) + "</div>" + perf_table(node, rows, lv, vv, tt)
@@ -1362,13 +1395,6 @@ def home():
     else:
         second = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
 {alerts_card}</div>{perf_table(node, rows, lv, vv, tt)}"""
-    projs = ""
-    st_map = S.project_state(c)
-    for p in rg.projects[:6]:
-        stage = (st_map.get(p.id)["stage"] if p.id in st_map else p.stage)
-        idx = R.STAGES.index(stage) if stage in R.STAGES else 0
-        bars = "".join(f'<span class="{"done" if j < idx else ("now" if j == idx else "")}"></span>' for j in range(len(R.STAGES)))
-        projs += f'<div style="margin-bottom:10px"><b>{UI.e(p.name)}</b> <span class="small muted">{UI.e(p.kind)} · {UI.e(stage)}</span><div class="stages">{bars}</div></div>'
     an = asset_counts(c)
     assets_card = (f'<div class="card" style="margin-top:16px"><h2>{tt("Assets", "Activos")}<span class="r"><a href="/assets/">{tt("Register", "Registro")} ›</a></span></h2>'
                    + _denied_banner(c, tt)
@@ -1377,19 +1403,18 @@ def home():
                    f'<span><b>{an["cal_overdue"]}</b>&nbsp;{tt("calibrations overdue", "calibraciones vencidas")}</span>'
                    f'<span><b>{an["claims_open"]}</b>&nbsp;<a href="/assets/claims/">{tt("open warranty claims", "reclamos de garantía abiertos")}</a></span>'
                    f'<span><b>{an["below_min"]}</b>&nbsp;<a href="/assets/spares/">{tt("spare parts below minimum", "refacciones bajo mínimo")}</a></span></div></div>')
-    pipeline = "" if node.level != "all" else (f'<div class="card" style="margin-top:16px"><h2>{tt("Construction pipeline", "Avance de construcción")}<span class="r"><a href="/projects/">{tt("Projects", "Proyectos")} ›</a></span></h2>'
-                                               f'{projs or tt("No projects.", "Sin proyectos.")}</div>')
     title = (greeting(now.hour, tt) + (", " + (g.user or {}).get("name", "").split(" ")[0] if (g.user or {}).get("name") else "") + ".") if node.level == "all" else node.name
     kick = rg.portfolio.get("market", "Mexico City") if node.level == "all" else " · ".join(x.name for x in way[1:-1]) or tt("City", "Ciudad")
     kwp = sum(s.kwp for s in rg.sites)
+    by = {r["code"]: r for r in rows}
+    parts = [(x.name, [by[s.code] for s in x.sites]) for x in node.children]
     body = f"""{place_nav(pl, way, tt)}<div class="hero"><div class="glow"></div><div class="k">{UI.e(kick)} · {tt("Rooftop solar portfolio", "Portafolio solar en techos")}</div>
 <h1>{UI.e(title)}</h1>
 <div class="sub">{demo_tag(tt)} <span class="live-dot"></span>{tt("Live", "En vivo")} · {now.strftime("%d %b %Y %H:%M")} · {len(rg.operating)} {tt("operating sites", "sitios operando")} · {UI.num(kwp / 1000, 2)} MWp {tt("under ARGIA care", "a cargo de ARGIA")}</div>
-{summary_kpis(rows, len(tks), len(orders), tt, now)}</div>
+{summary_kpis(rows, len(tks), len(orders), tt, now, parts)}</div>
 {second}{findings_card(rg.sites, vv, tt)}
 <div class="grid g2"><div class="card"><h2>{tt("Where your energy is made", "Dónde se produce su energía")}<span class="r"><a href="/map/">{tt("Full map", "Mapa completo")} ›</a></span></h2>{map_block(rg, lv, "mini-map", projects=False)}</div>
-<div><div class="card"><h2>{tt("Open tickets", "Tickets abiertos")}<span class="r"><a href="/tickets/">{tt("All", "Todos")} ›</a></span></h2><table class="t">{trows}</table></div>
-{pipeline}</div></div>
+<div><div class="card"><h2>{tt("Open tickets", "Tickets abiertos")}<span class="r"><a href="/tickets/">{tt("All", "Todos")} ›</a></span></h2><table class="t">{trows}</table></div></div></div>
 {assets_card if node.level == "all" else ""}
 <script>setTimeout(function(){{location.reload()}},300000);</script>"""
     return page(tt("Overview", "Resumen"), body, "home", sample=True)

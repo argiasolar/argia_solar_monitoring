@@ -110,7 +110,6 @@ label{font-size:12px;font-weight:700;color:var(--ink2);display:block;margin:10px
 .flash{background:#e7f6ea;border:1px solid #bfe3c5;color:#245c28;border-radius:12px;padding:10px 14px;margin-bottom:14px}
 .flash.err{background:#fde9e7;border-color:#f3c3be;color:#8a2f28}
 .once{font-family:ui-monospace,Consolas,monospace;font-size:18px;background:#fffbe8;border:1px dashed #e8c75c;border-radius:10px;padding:10px 14px;display:inline-block;letter-spacing:.06em}
-.stages{display:flex;gap:4px;margin:6px 0}.stages span{flex:1;height:8px;border-radius:4px;background:#e4ebea}.stages span.done{background:var(--teal)}.stages span.now{background:var(--lime)}
 .tl{border-left:2px solid var(--line);margin-left:8px;padding-left:16px}.tl .ev{position:relative;margin-bottom:14px}
 .tl .ev:before{content:"";position:absolute;left:-23px;top:5px;width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid var(--teal)}
 .chip{display:inline-flex;gap:6px;align-items:center;background:#f1f6f5;border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12.5px}
@@ -145,6 +144,9 @@ label.site input,label.ck input{width:auto}
 table.t tr.lv-city td{background:#e9f3f1;border-top:2px solid #cfe2df}table.t tr.lv-park td{background:#f6faf9}table.t tr.sum td{background:var(--deep);color:#fff;font-weight:700;border-bottom:0}table.t tr.here td{background:#fdf7e3}.ptg{border:0;background:none;cursor:pointer;font:inherit;color:var(--muted);padding:0 6px 0 0;width:20px}.pnav{margin:0 0 12px}
 .pcurve{position:relative;cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none}.pcurve svg{display:block}.pc-tip{position:absolute;top:4%;pointer-events:none;background:#14211f;color:#fff;border-radius:10px;padding:8px 14px;min-width:96px;white-space:nowrap}.pc-tip[hidden]{display:none}
 .pc-t,.pc-n{font-size:12.5px}.pc-v{font-size:20px;font-weight:700;line-height:1.3}.pc-x{display:flex;justify-content:space-between;gap:16px;font-size:12.5px;margin-top:3px}
+button.kpi{font:inherit;color:inherit;text-align:left;cursor:pointer;display:flex;flex-direction:column;justify-content:flex-start;width:100%}button.kpi:hover{background:rgba(255,255,255,.16)}button.kpi[aria-expanded=true]{background:#fff;border-color:#fff}button.kpi[aria-expanded=true] .v{color:var(--deep)}button.kpi[aria-expanded=true] .l,button.kpi[aria-expanded=true] .d,button.kpi[aria-expanded=true] .v small{color:#4b625e}
+.kpx{position:relative;min-height:44px;margin-top:14px;font-size:14.5px}.kpx>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px}.kpx>div[hidden]{display:none}.kpx .btn{background:#fff;color:var(--deep)}
+#alerts{scroll-margin-top:80px}
 .psum{display:flex;flex-wrap:wrap;gap:2px 18px;align-items:baseline;margin:0 0 8px;font-size:13px}.psum b{font-size:18px;color:var(--deep)}.pkey{display:inline-block;width:22px;border-top:2px dashed var(--deep);opacity:.7;vertical-align:middle;margin-right:6px}
 .wrow{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;margin-top:16px}.wrow>.card{flex:1 1 410px;min-width:0;margin:0;overflow-x:auto}.wrow>#weather{flex:999 1 640px}
 table.wtree th[scope=row]{font-size:inherit;font-weight:400;letter-spacing:0;color:var(--ink);white-space:normal;padding-top:2px;padding-bottom:2px}table.wtree tr[data-p]:hover>*{background:#f6faf9}table.wtree td{vertical-align:middle}table.wtree th[scope=row]{min-width:236px}table.wtree td,table.wtree th.n{padding-left:5px;padding-right:5px}.wtree .wsite{padding-left:48px}
@@ -218,6 +220,12 @@ def status_pill(status: str, t: T) -> str:
 
 
 # ------------------------------------------------------------------ charts
+# v434: the tiles answer a click with their explanation. The page reloads itself, so the choice is kept in this tab.
+KPI_JS = """<script>(function(){var T=[].slice.call(document.querySelectorAll('button.kpi')),K='pl_kpi';if(!T.length)return;
+function pick(n){T.forEach(function(b,i){b.setAttribute('aria-expanded',i===n?'true':'false');document.getElementById(b.getAttribute('aria-controls')).hidden=i!==n;});}
+var n=1;try{n=+(sessionStorage.getItem(K)||1);}catch(e){}pick(T[n]?n:1);
+T.forEach(function(b,i){b.addEventListener('click',function(){pick(i);try{sessionStorage.setItem(K,i);}catch(e){}});});})();</script>"""
+
 CURVE_JS = """<script>(function(){document.querySelectorAll('.pcurve').forEach(function(C){if(C.dataset.on)return;C.dataset.on='1';
 var P=JSON.parse(C.dataset.p),W=+C.dataset.w,S=C.querySelector('svg'),G=C.querySelector('.pc-at'),L=G.querySelector('line'),D=G.querySelector('circle'),B=C.querySelector('.pc-tip'),i=P.length-1;
 function show(k){i=Math.max(0,Math.min(P.length-1,k));var p=P[i],none=p[3]===null,f=p[1]/W,txt=none?C.dataset.none:p[3].toLocaleString('en-US',{maximumFractionDigits:p[3]<100?1:0})+' '+C.dataset.unit;

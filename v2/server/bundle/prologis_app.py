@@ -73,8 +73,9 @@ import sqlite3
 import unicodedata
 import sys
 import time
+import urllib.parse
 import zipfile
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from flask import Flask, Response, abort, g, redirect, request, send_file, stream_with_context
 
@@ -1386,12 +1387,146 @@ def silent_text(rg: R.Registry, lv: Dict[str, M.LiveState], tt) -> str:
     return f'{tt(" and ", " y ").join(parts)} {tt("not sending data", "sin enviar datos")}' if parts else ""
 
 
-def power_card_parts(rg: R.Registry, full: R.Registry, rows: List[Dict], lv: Dict[str, M.LiveState], now: dt.datetime, tt, one: bool = False) -> Tuple[str, str]:
+class Span(NamedTuple):
+    """v438 - what the power card shows: the days a..b, in steps of 5, 15, 30 or 60 minutes (power), or per d, m, y (energy)."""
+    key: str                                     # one of RANGES, or "" for dates the reader chose
+    a: dt.date
+    b: dt.date
+    step: str
+
+    @property
+    def today(self) -> bool:
+        return self.key == "today" and self.step == "5"
+
+
+RANGES = (("today", "Today", "Hoy"), ("yesterday", "Yesterday", "Ayer"), ("7d", "7 days", "7 días"), ("30d", "30 days", "30 días"), ("12m", "12 months", "12 meses"))
+DETAIL = (("5", "5 min", "5 min"), ("15", "15 min", "15 min"), ("30", "30 min", "30 min"), ("60", "1 h", "1 h"), ("d", "Day", "Día"), ("m", "Month", "Mes"), ("y", "Year", "Año"))
+MONTHS_ES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def span_steps(a: dt.date, b: dt.date) -> Tuple[List[str], str]:
+    """The details that can be read for a range of days, and the one it starts with."""
+    n = (b - a).days + 1
+    if n == 1:
+        return ["5", "15", "30", "60"], "5"
+    ok = ["15", "30", "60", "d"] if n <= 7 else ["60", "d"] if n <= 31 else ["d"] if n <= 366 else []
+    ok += (["m"] if (a.year, a.month) != (b.year, b.month) else []) + (["y"] if a.year != b.year else [])
+    return ok, "30" if n <= 7 else "d" if n <= 92 else "m"
+
+
+def span_of(args, today: dt.date, first: Optional[dt.date]) -> Span:
+    """The range asked for in the address, kept inside the measured days; anything unreadable is today."""
+    key, a, b = args.get("range", ""), today, today
+    try:
+        if args.get("from") and args.get("to"):
+            key, (a, b) = "", sorted(dt.date.fromisoformat(args[k]) for k in ("from", "to"))
+    except ValueError:
+        key = "today"
+    back = {"yesterday": 1, "7d": 6, "30d": 29, "12m": 364}.get(key)
+    if back:
+        a, b = today - dt.timedelta(days=back), today - dt.timedelta(days=1 if key == "yesterday" else 0)
+    elif key:
+        key = "today"
+    elif not (args.get("from") and args.get("to")):
+        key = "today"
+    b = min(b, today)
+    b = max(b, first) if first else b
+    a = min(max(a, first) if first else a, b)
+    ok, usual = span_steps(a, b)
+    return Span(key, a, b, args.get("step") if args.get("step") in ok else usual)
+
+
+def day_name(d: dt.date, tt, per: str = "d") -> str:
+    m = tt(d.strftime("%b"), MONTHS_ES[d.month - 1])
+    return str(d.year) if per == "y" else f"{m} {d.year}" if per == "m" else f"{d.day} {m}"
+
+
+def span_name(sp: Span, tt) -> str:
+    one = day_name(sp.b, tt) + f" {sp.b.year}"
+    return one if sp.a == sp.b else day_name(sp.a, tt) + (f" {sp.a.year}" if sp.a.year != sp.b.year else "") + " - " + one
+
+
+def power_title(sp: Span, all_: bool, tt) -> str:
+    if sp.key == "today" and sp.a == sp.b:
+        return tt("Portfolio power today", "Potencia del portafolio hoy") if all_ else tt("Power today", "Potencia hoy")
+    if sp.step in ("d", "m", "y"):
+        w = tt("Portfolio energy", "Energía del portafolio") if all_ else tt("Energy", "Energía")
+    else:
+        w = tt("Portfolio power", "Potencia del portafolio") if all_ else tt("Power", "Potencia")
+    return f"{w} · {span_name(sp, tt)}"
+
+
+def span_controls(sp: Span, today: dt.date, first: Optional[dt.date], path: str, keep: Dict[str, str], tt) -> str:
+    """The ranges, two dates, and the details that make sense for the days shown (the others stay visible, but off)."""
+    url = lambda **q: UI.e(path + "?" + urllib.parse.urlencode({**keep, **q}))                            # noqa: E731
+    pick = lambda i, on, href, txt: f'<a class="rg" id="{i}" href="{href}"{" aria-current=true" if on else ""}>{txt}</a>'      # noqa: E731
+    at = {"range": sp.key} if sp.key else {"from": sp.a.isoformat(), "to": sp.b.isoformat()}
+    ok, _usual = span_steps(sp.a, sp.b)
+    why = UI.e(tt("Not for this range of dates", "No disponible para este rango de fechas"))
+    lim = f'{f"""min="{first.isoformat()}" """ if first else ""}max="{today.isoformat()}" required'
+    return ('<div class="rgs noprint"><div>' + "".join(pick(f"rg-{k}", sp.key == k, url(range=k), tt(en, es)) for k, en, es in RANGES) + "</div>"
+            f'<form id="rgf" method="get" action="{UI.e(path)}">' + "".join(f'<input type="hidden" name="{UI.e(k)}" value="{UI.e(v)}">' for k, v in keep.items())
+            + f'<input type="date" name="from" aria-label="{tt("From", "Desde")}" value="{sp.a.isoformat()}" {lim}> - '
+            f'<input type="date" name="to" aria-label="{tt("To", "Hasta")}" value="{sp.b.isoformat()}" {lim}><button class="btn sm" id="rgb">{tt("Apply", "Aplicar")}</button></form>'
+            f'<div><span class="k">{tt("Detail", "Detalle")}</span>'
+            + "".join(pick(f"rg-s{k}", sp.step == k, url(**at, step=k), tt(en, es)) if k in ok else f'<span class="rg" title="{why}" aria-disabled="true">{tt(en, es)}</span>'
+                      for k, en, es in DETAIL) + "</div></div>")
+
+
+def page_span(now: dt.datetime, path: str, keep: Dict[str, str], tt) -> Tuple[Span, str]:
+    """(the range of this request, its controls) for a page with a measured power card."""
+    f = M.provider().status()["first_day"]
+    first = dt.date.fromisoformat(f) if f else None
+    sp = span_of(request.args, now.date(), first)
+    return sp, span_controls(sp, now.date(), first, path, keep, tt)
+
+
+def span_chart(sp: Span, sites: Sequence, sun: Sequence, city, skip: Sequence[str], today: dt.date, tt) -> Tuple[Dict, str]:
+    """(the sums, the chart) of any range but today in 5-minute steps."""
+    exp = tt("Expected", "Esperado")
+    if sp.step in ("d", "m", "y"):
+        d = M.provider().energy_span(sites, sp.a, sp.b, sp.step, sun, city, skip)
+        big = max([x or 0 for p in d["points"] for x in p[1:]], default=0) >= 10000
+        k, unit = (1000.0, "MWh") if big else (1.0, "kWh")
+        end = {"d": today, "m": today.replace(day=1), "y": today.replace(month=1, day=1)}[sp.step]
+        part = lambda p: [f'{tt("from", "desde el")} {day_name(sp.a, tt)}'] * (p < sp.a) + [tt("so far", "hasta ahora")] * (p == end and sp.b == today)      # noqa: E731
+        bars = [(day_name(p, tt, sp.step) + (f' ({", ".join(part(p))})' if part(p) else ""), day_name(p, tt, sp.step),
+                 None if v is None else v / k, None if ex is None else ex / k) for p, v, ex in d["points"]]
+        more = [(exp, ["-" if x[2] is None else kwh_text(x[2]) for x in d["points"]])] if d["compared"] else []
+        name = {"d": tt("Energy of the day", "Energía del día"), "m": tt("Energy of the month", "Energía del mes"), "y": tt("Energy of the year", "Energía del año")}[sp.step]
+        return d, UI.energy_bars(bars, unit, (name, tt("No data", "Sin datos"), tt("Date", "Fecha")), more)
+    mins = int(sp.step)
+    d = M.provider().power_span(sites, sp.a, sp.b, mins, sun, city, skip)
+    n, day0, width = (sp.b - sp.a).days + 1, 330, 870                                    # 05:30 to 20:00, the nights left out
+    hhmm = lambda m: f"{m // 60:02d}:{m % 60:02d}"                                        # noqa: E731
+    names = [(f"{day_name(p[0], tt)} " if n > 1 else "") + hhmm(p[1]) + (f" - {hhmm(p[1] + mins)}" if mins > 5 else "") for p in d["points"]]
+    pos = [(p[0] - sp.a).days * width + min(max(p[1] + mins / 2 - day0, 0), width) for p in d["points"]]
+    if n == 1:
+        ticks, edges = [(h * 60 - day0, f"{h:02d}:00") for h in range(6, 21, 2)], []
+    else:
+        ticks = [((i + 0.5) * width, day_name(sp.a + dt.timedelta(days=i), tt)) for i in range(0, n, max(1, -(-n // 10)))]
+        edges = [i * width for i in range(1, n)] if n <= 31 else []
+    more = [(tt("Accumulated energy", "Energía acumulada"), [kwh_text(p[3]) for p in d["points"]])]
+    line = []
+    if d["compared"]:
+        more.insert(0, (exp, ["-" if p[4] is None else f"{UI.num(p[4], 1 if p[4] < 100 else 0)} kW" for p in d["points"]]))
+        line = [(nm, p[4]) for nm, p in zip(names, d["points"])]
+    tip = (tt("Average power", "Potencia promedio") if mins > 5 else tt("Power", "Potencia"), *curve_tip(tt)[1:])
+    return d, UI.area_chart([(nm, p[2]) for nm, p in zip(names, d["points"])], line, unit="kW", tip=tip, more=more, axis=(pos, 0, n * width, ticks, edges))
+
+
+def power_card_parts(rg: R.Registry, full: R.Registry, rows: List[Dict], lv: Dict[str, M.LiveState], now: dt.datetime, tt, one: bool = False,
+                     sp: Optional[Span] = None) -> Tuple[str, str]:
     """(the energy line above the curve, the curve) for measured plants. The same card for ARGIA and for Prologis;
     ``one`` = the page of a single plant: the same numbers without counting plants.
     PR_TARGET is the same for every plant until the designs are loaded."""
     pl = PL.Places(full.sites)
-    d = M.provider().portfolio_today(rg.operating, now.date(), full.operating, pl.city, skip=[r["code"] for r in rows if r.get("lim") or not full.site(r["code"]).operating])
+    skip = [r["code"] for r in rows if r.get("lim") or not full.site(r["code"]).operating]
+    if sp and not sp.today:
+        d, curve = span_chart(sp, rg.operating, full.operating, pl.city, skip, now.date(), tt)
+        live = sp.b == now.date()
+        return _power_sums(rg, rows, lv, d, kwh_text(d["total"]), tt("produced so far", "producidos hasta ahora") if live else tt("produced", "producidos"), live, tt, one), curve
+    d = M.provider().portfolio_today(rg.operating, now.date(), full.operating, pl.city, skip=skip)
     sl = d["slots"]
     more = [(tt("Energy so far", "Energía acumulada"), [kwh_text(x[2]) for x in sl])]
     line = [(x[0], x[3]) for x in sl] if d["compared"] else []
@@ -1399,8 +1534,13 @@ def power_card_parts(rg: R.Registry, full: R.Registry, rows: List[Dict], lv: Dic
         more.insert(0, (tt("Expected", "Esperado"), ["-" if v is None else f"{UI.num(v, 1 if v < 100 else 0)} kW" for _, v in line]))
     curve = UI.area_chart([(x[0], x[1]) for x in sl], line, unit="kW", tip=curve_tip(tt), more=more)
     got = [r for r in rows if r["op"] and r.get("today")]
-    out = f'<span><b>{kwh_text(M.selection_kpis(rows)["kwh_today"]) if got else "-"}</b> {tt("produced so far", "producidos hasta ahora")}</span>'
-    if line:
+    return _power_sums(rg, rows, lv, d, kwh_text(M.selection_kpis(rows)["kwh_today"]) if got else "-", tt("produced so far", "producidos hasta ahora"), True, tt, one), curve
+
+
+def _power_sums(rg: R.Registry, rows: List[Dict], lv: Dict[str, M.LiveState], d: Dict, made: str, word: str, live: bool, tt, one: bool) -> str:
+    """The line above the chart: the energy, its share of the expected, and who sends nothing now (``live``: today is in the range)."""
+    out = f'<span><b>{made}</b> {word}</span>'
+    if d["compared"]:
         # a percentage needs some sun first: the same 0.2 kWh/m2 a day needs for its PR
         pct = f'{100 * d["kwh"] / d["expected_kwh"]:.0f}%' if d["expected_kwh"] > 0.2 * M.PR_TARGET * d["kwp"] else "-"
         est = tt("with the city average sun (≈)", "con el sol promedio de la ciudad (≈)") if d["estimated"] else ""
@@ -1410,11 +1550,11 @@ def power_card_parts(rg: R.Registry, full: R.Registry, rows: List[Dict], lv: Dic
             how = f'; {d["compared"]} {tt("of", "de")} {len(rg.operating)} {tt("plants compared", "plantas comparadas")}' + (f', {d["estimated"]} {est}' if est else "")
         out += (f'<span><b>{pct}</b> {tt("of expected", "de lo esperado")} <span class="muted">({kwh_text(d["kwh"])} {tt("of", "de")} {kwh_text(d["expected_kwh"])}{how})</span></span>')
         quiet = tt("Not sending data", "Sin enviar datos") if one and lv[rg.operating[0].code].status in QUIET_STATUS else silent_text(rg, lv, tt)                       # why the two lines part: everybody who sees them needs it
-        out += f'<span class="wbad">{quiet}</span>' if quiet else ""
+        out += f'<span class="wbad">{quiet}</span>' if quiet and live else ""
         out += f'<span class="small muted"><i class="pkey"></i>{tt("expected from the measured sun", "esperado según el sol medido")}</span>'
     elif one and rows[0].get("lim"):
         out += f'<span class="small muted">{tt("no expected power: the plant makes what the building uses", "sin potencia esperada: la planta produce lo que consume el edificio")}</span>'
-    return f'<div class="psum">{out}</div>', curve
+    return f'<div class="psum">{out}</div>'
 
 
 def curve_tip(tt) -> Tuple[str, str, str]:
@@ -1459,14 +1599,15 @@ def home():
             exp[hhmm] = exp.get(hhmm, 0.0) + s.kwp * M.PR_TARGET * (M.clear_sky_ghi(M.sun_elevation(s.lat, s.lon, dt.datetime.combine(now.date(), dt.time(int(hhmm[:2]), int(hhmm[3:]))))) / 1000) * 0.92
     real = M.real()
     if real:
-        energy, curve = power_card_parts(rg, full, rows, lv, now, tt)
+        sp, pick = page_span(now, "/", {"at": node.key} if node.key else {}, tt)
+        energy, curve = power_card_parts(rg, full, rows, lv, now, tt, sp=sp)
     else:
         curve = UI.area_chart(sorted(agg.items()), sorted(exp.items())[::3], unit="kW", tip=curve_tip(tt))
     service = service_card(rg, lv, c, tks, orders, nowu, tt)
     if real:
-        second = (f'<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{energy}{curve}{source_note(tt)}</div>'
+        second = (f'<div class="grid g2"><div class="card" id="power"><h2>{power_title(sp, node.level == "all", tt)}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{pick}{energy}{curve}{source_note(tt)}</div>'
                   + state_card(rg, lv, tt) + "</div>" + perf_table(node, rows, lv, vv, tt)
-                  + f'<div class="wrow">{weather_card(rg, lv, now, tt)}{service}</div>')
+                  + f'<div class="wrow">{weather_card(rg, lv, now, tt)}{service}</div>' + UI.RANGE_JS)
     else:
         second = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
 {service}</div>{perf_table(node, rows, lv, vv, tt)}"""
@@ -1625,8 +1766,11 @@ def site_page(code):
         h = M.history(s, now.date() - dt.timedelta(days=1), 30, i, len(op))
         if M.real():
             me = s if s.operating else dataclasses.replace(s, status="operating")
-            energy, curve = power_card_parts(dataclasses.replace(rg, sites=[me], projects=[]), rg, stats, {s.code: x}, now, tt, one=True)
+            sp, pick = page_span(now, f"/sites/{s.code}/", {}, tt)
+            energy, curve = power_card_parts(dataclasses.replace(rg, sites=[me], projects=[]), rg, stats, {s.code: x}, now, tt, one=True, sp=sp)
+            title, pick, js = power_title(sp, False, tt), pick, UI.RANGE_JS
         else:
+            title, pick, js = tt("Power today", "Potencia hoy"), "", ""
             energy, curve = "", UI.area_chart(r.series, unit="kW", tip=curve_tip(tt))
         m_ = M.summarize(s, h)
         # a plant that makes what the building uses is not late against the sun: no expected line, no amber
@@ -1635,7 +1779,7 @@ def site_page(code):
         no_pr = M.real() and (m_.limited or pr_ is None)
         donuts = (f'<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">{UI.donut(av or 0, UI.TEAL, label="-" if av is None else f"{av * 100:.1f}%")}<div><b>{tt("Availability", "Disponibilidad")}</b><div class="small muted">{tt("from the data", "de los datos") if M.real() else "30 d · MSA"}</div></div>'
                   f'{UI.donut(0 if no_pr else (pr_ or 0), UI.SKY, label="-" if no_pr else f"{(pr_ or 0) * 100:.0f}%")}<div><b>PR</b><div class="small muted">{pr_cell(m_, tt) if no_pr else "30 d"}</div></div></div>')
-        live_cards = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy")} {demo_tag(tt)}<span class="r">{UI.status_pill(x.status, tt)}</span></h2>{energy}{curve}
+        live_cards = f"""{js}<div class="grid g2"><div class="card" id="power"><h2>{title} {demo_tag(tt)}<span class="r">{UI.status_pill(x.status, tt)}</span></h2>{pick}{energy}{curve}
 <div class="small muted">{tt("Last reading", "Última lectura")} {x.last_seen or "-"}{"" if energy else f' · {UI.num(x.kwh_today)} kWh {tt("today", "hoy")}'}</div></div>
 <div class="card"><h2>{tt("Health", "Salud")} {demo_tag(tt)}</h2>{donuts}<p class="small muted" style="margin-top:12px">{tt("Specific yield 30 d", "Rendimiento específico 30 d")}: <b>{UI.num(e30 / s.kwp if s.kwp else None, 0)} kWh/kWp</b> · {UI.num(e30 / 1000, 1)} MWh{" · " + tt("days with data", "días con datos") + f": {m_.days}" if M.real() else ""}</p>{site_weather(x, now, tt)}</div></div>{source_note(tt)}{lines}{why_card(s, vv.get(s.code), tt)}
 <div class="card" style="margin-top:16px"><h2>{tt("Last 30 days", "Últimos 30 días")} {demo_tag(tt)} {"" if M.real() and not (argia_user() and s.operating) else f'<a class="btn sm ghost" href="/sites/{s.code}/strings">{tt("String map", "Mapa de cadenas")} ›</a>'}<span class="r muted">{tt("bar: actual (limited output: the plant makes what the building uses)", "barra: real (salida limitada: la planta produce lo que consume el edificio)") if M.real() and m_.limited else tt("bar: actual · line: expected (weather-adjusted) · amber: below 85%", "barra: real · línea: esperado (ajustado por clima) · ámbar: bajo 85%")}</span></h2>{bars}</div>{inverter_card(s, x, now, tt)}"""

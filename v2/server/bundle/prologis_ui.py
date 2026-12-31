@@ -147,6 +147,7 @@ table.t tr.lv-city td{background:#e9f3f1;border-top:2px solid #cfe2df}table.t tr
 button.kpi{font:inherit;color:inherit;text-align:left;cursor:pointer;display:flex;flex-direction:column;justify-content:flex-start;width:100%}button.kpi:hover{background:rgba(255,255,255,.16)}button.kpi[aria-expanded=true]{background:#fff;border-color:#fff}button.kpi[aria-expanded=true] .v{color:var(--deep)}button.kpi[aria-expanded=true] .l,button.kpi[aria-expanded=true] .d,button.kpi[aria-expanded=true] .v small{color:#4b625e}
 .kpx{position:relative;min-height:44px;margin-top:14px;font-size:14.5px}.kpx>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px}.kpx>div[hidden]{display:none}.kpx .btn{background:#fff;color:var(--deep)}
 .svl{display:flex;align-items:center;gap:10px;min-height:34px}.svl b{font-size:16px;color:var(--deep)}.svn{margin-top:12px;border-radius:10px;padding:10px 14px;background:#eef4f2;font-size:13px}.svn.bad{background:#fbebcb}
+.rgs{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin:0 0 10px;font-size:12.5px}.rgs>div,.rgs form{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.rgs a.rg,.rgs span.rg{padding:5px 10px;border-radius:8px;border:1px solid var(--line);font-weight:600;color:var(--act2);text-decoration:none;white-space:nowrap}.rgs a.rg:hover{background:#eef4f2}.rgs a.rg[aria-current]{background:var(--deep);border-color:var(--deep);color:#fff}.rgs span.rg{color:#9aa7a5;border-style:dashed;cursor:not-allowed}.rgs input{width:auto;margin:0;padding:4px 6px;font-size:12.5px;min-height:0}.rgs .k{color:var(--muted);margin-right:4px}#power[aria-busy=true]{opacity:.55}@media(max-width:700px){.rgs a.rg,.rgs span.rg{padding:9px 11px}}
 .psum{display:flex;flex-wrap:wrap;gap:2px 18px;align-items:baseline;margin:0 0 8px;font-size:13px}.psum b{font-size:18px;color:var(--deep)}.pkey{display:inline-block;width:22px;border-top:2px dashed var(--deep);opacity:.7;vertical-align:middle;margin-right:6px}
 .wrow{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;margin-top:16px}.wrow>.card{flex:1 1 410px;min-width:0;margin:0;overflow-x:auto}.wrow>#weather{flex:999 1 640px}
 table.wtree th[scope=row]{font-size:inherit;font-weight:400;letter-spacing:0;color:var(--ink);white-space:normal;padding-top:2px;padding-bottom:2px}table.wtree tr[data-p]:hover>*{background:#f6faf9}table.wtree td{vertical-align:middle}table.wtree th[scope=row]{min-width:236px}table.wtree td,table.wtree th.n{padding-left:5px;padding-right:5px}.wtree .wsite{padding-left:48px}
@@ -273,7 +274,7 @@ function start(){var c=uniq(vis(),'ct');if(c.length===1)open(c[0]);else top();}
 m.on('zoomend',function(){if(AT.c&&m.getZoom()<8)AT={c:null,k:null};if(m._popup&&m._popup.isOpen())m.closePopup();draw();});
 """
 
-CURVE_JS = """<script>(function(){document.querySelectorAll('.pcurve').forEach(function(C){if(C.dataset.on)return;C.dataset.on='1';
+CURVE_JS = """<script>window.plCurve=function(){document.querySelectorAll('.pcurve').forEach(function(C){if(C.dataset.on)return;C.dataset.on='1';
 var P=JSON.parse(C.dataset.p),W=+C.dataset.w,S=C.querySelector('svg'),G=C.querySelector('.pc-at'),L=G.querySelector('line'),D=G.querySelector('circle'),B=C.querySelector('.pc-tip'),i=P.length-1;
 function show(k){i=Math.max(0,Math.min(P.length-1,k));var p=P[i],none=p[3]===null,f=p[1]/W,txt=none?C.dataset.none:p[3].toLocaleString('en-US',{maximumFractionDigits:p[3]<100?1:0})+' '+C.dataset.unit;
 G.style.display='';L.setAttribute('x1',p[1]);L.setAttribute('x2',p[1]);D.style.display=none?'none':'';if(!none){D.setAttribute('cx',p[1]);D.setAttribute('cy',p[2]);}
@@ -284,27 +285,33 @@ function hide(){G.style.display='none';B.hidden=true;}
 function at(e){var r=S.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W,b=0;P.forEach(function(p,k){if(Math.abs(p[1]-x)<Math.abs(P[b][1]-x))b=k;});show(b);}
 C.addEventListener('pointermove',at);C.addEventListener('pointerdown',at);C.addEventListener('pointerleave',function(e){if(e.pointerType==='mouse')hide();});
 C.addEventListener('focus',function(){if(B.hidden)show(i);});C.addEventListener('blur',hide);
-C.addEventListener('keydown',function(e){var d={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];if(!d)return;e.preventDefault();show(i+d);});});})();</script>"""
+C.addEventListener('keydown',function(e){var d={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];if(!d)return;e.preventDefault();show(i+d);});});};plCurve();</script>"""
 
 
 def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence[Tuple[str, Optional[float]]] = (),
                w: int = 760, h: int = 220, unit: str = "kW", color: str = TEAL, tip: Optional[Tuple[str, str, str]] = None,
-               more: Sequence[Tuple[str, Sequence[str]]] = ()) -> str:
+               more: Sequence[Tuple[str, Sequence[str]]] = (),
+               axis: Optional[Tuple[Sequence[float], float, float, Sequence[Tuple[float, str]], Sequence[float]]] = None) -> str:
     """Today's power curve: filled area (gaps stay gaps), dashed expected. ``tip`` = (name of the value, "no data", name of
     the time axis) adds the box that follows the mouse, finger or arrow keys and reads the power of that moment;
-    ``more`` = further lines of that box: (name, one ready text per point of the series)."""
+    ``more`` = further lines of that box: (name, one ready text per point of the series).
+    ``axis`` = (position of every point, start, end, [(position, label)], [day borders]) for anything but one day in 5-minute
+    steps; the names of the points must then be unique, and ``expected`` use them."""
     pts = [(t, v) for t, v in series]
     allv = [v for _, v in pts if v is not None] + [v for _, v in expected if v is not None]
     if not pts or not allv:
         return '<div class="muted small">-</div>'
     times = sorted({t for t, _ in pts} | {t for t, _ in expected})
-    t0 = _mins(times[0]) if times else 0
-    t1 = max(_mins("19:30"), _mins(times[-1]))
+    t0 = _mins(times[0]) if times and axis is None else 0
+    t1 = max(_mins("19:30"), _mins(times[-1])) if axis is None else 0
+    at = None if axis is None else dict(zip((t for t, _ in pts), axis[0]))
+    if axis:
+        t0, t1 = axis[1], axis[2]
     vmax = max(allv) * 1.12 or 1
     pl, pr, pt, pb = 46, 10, 10, 26
 
     def x(tt):
-        return pl + (w - pl - pr) * (_mins(tt) - t0) / max(1, (t1 - t0))
+        return pl + (w - pl - pr) * ((_mins(tt) if at is None else at[tt]) - t0) / max(1, (t1 - t0))
 
     def y(v):
         return pt + (h - pt - pb) * (1 - v / vmax)
@@ -324,7 +331,12 @@ def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence
         yy = y(v)
         body.append(f'<line x1="{pl}" x2="{w - pr}" y1="{yy:.1f}" y2="{yy:.1f}" stroke="#e8eeed"/>'
                     f'<text x="{pl - 6}" y="{yy + 4:.1f}" text-anchor="end" font-size="10.5" fill="#7d8b89">{v:,.0f}</text>')
-    for hh in range(6, 21, 2):
+    for p, lab in axis[3] if axis else ():
+        body.append(f'<text x="{pl + (w - pl - pr) * (p - t0) / max(1, t1 - t0):.1f}" y="{h - 8}" text-anchor="middle" font-size="10.5" fill="#7d8b89">{e(lab)}</text>')
+    for p in axis[4] if axis else ():
+        xx = pl + (w - pl - pr) * (p - t0) / max(1, t1 - t0)
+        body.append(f'<line x1="{xx:.1f}" x2="{xx:.1f}" y1="{pt}" y2="{h - pb}" stroke="#d5dfdd"/>')
+    for hh in range(6, 21, 2) if axis is None else ():
         xx = x(f"{hh:02d}:00")
         if pl <= xx <= w - pr:
             body.append(f'<text x="{xx:.1f}" y="{h - 8}" text-anchor="middle" font-size="10.5" fill="#7d8b89">{hh:02d}:00</text>')
@@ -346,17 +358,64 @@ def area_chart(series: Sequence[Tuple[str, Optional[float]]], expected: Sequence
         body.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="4.5" fill="{LIME}" stroke="#fff" stroke-width="2"/>')
     body.append(f'<text x="{pl}" y="{pt + 2}" font-size="10.5" fill="#7d8b89" dy="-1">{e(unit)}</text>')
     if tip:
-        body.append(f'<g class="pc-at" style="display:none"><line y1="{pt}" y2="{base:.1f}" stroke="#14211f" stroke-width="1.2"/>'
-                    f'<circle r="5" fill="{DEEP}" stroke="#fff" stroke-width="2"/></g>')
+        body.append(_read_at(pt, base))
     svg = f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="power curve">{"".join(body)}</svg>'
     if not tip:
         return svg
-    data = json.dumps([[tt, round(x(tt), 1), None if v is None else round(y(v), 1), None if v is None else round(v, 1), *(m[1][i] for m in more)]
-                       for i, (tt, v) in enumerate(pts)])
+    return _read_box(svg, [(tt, x(tt), None if v is None else y(v), v) for tt, v in pts], w, unit, tip, more)
+
+
+def _read_at(top: float, base: float) -> str:
+    return (f'<g class="pc-at" style="display:none"><line y1="{top}" y2="{base:.1f}" stroke="#14211f" stroke-width="1.2"/>'
+            f'<circle r="5" fill="{DEEP}" stroke="#fff" stroke-width="2"/></g>')
+
+
+def _read_box(svg: str, pts: Sequence[Tuple[str, float, Optional[float], Optional[float]]], w: int, unit: str, tip: Tuple[str, str, str],
+              more: Sequence[Tuple[str, Sequence[str]]]) -> str:
+    """The chart with the box that reads it under the mouse. ``pts``: (name, x, y, value) in the units of the drawing."""
+    data = json.dumps([[tt, round(xx, 1), None if v is None else round(yy, 1), None if v is None else round(v, 2 if unit == "MWh" else 1), *(m[1][i] for m in more)]
+                       for i, (tt, xx, yy, v) in enumerate(pts)])
     lines = "".join(f'<div class="pc-x"><span>{e(name)}</span><b></b></div>' for name, _ in more)
     return (f'<div class="pcurve" tabindex="0" role="slider" aria-label="{e(tip[2])}" aria-valuemin="0" aria-valuemax="{len(pts) - 1}" aria-valuenow="{len(pts) - 1}" '
             f'data-w="{w}" data-unit="{e(unit)}" data-none="{e(tip[1])}" data-p="{e(data)}">{svg}'
             f'<div class="pc-tip" hidden><div class="pc-t"></div><div class="pc-v"></div><div class="pc-n">{e(tip[0])}</div>{lines}</div></div>{CURVE_JS}')
+
+
+def energy_bars(bars: Sequence[Tuple[str, str, Optional[float], Optional[float]]], unit: str, tip: Tuple[str, str, str],
+                more: Sequence[Tuple[str, Sequence[str]]] = (), w: int = 760, h: int = 220) -> str:
+    """Energy per day, month or year: (name in the box, name on the axis, value or None, expected or None as a tick)."""
+    if not any(v is not None or ex is not None for _n, _a, v, ex in bars):
+        return '<div class="muted small">-</div>'
+    vmax = max(max(v or 0, ex or 0) for _n, _a, v, ex in bars) * 1.12 or 1
+    pl, pr, pt, pb = 46, 10, 10, 26
+    bw = (w - pl - pr) / len(bars)
+    wide = min(bw * 0.7, 90)
+    y = lambda v: pt + (h - pt - pb) * (1 - v / vmax)                                  # noqa: E731
+    nd = 0 if vmax >= 20 else 1
+    out = "".join(f'<line x1="{pl}" x2="{w - pr}" y1="{y(vmax * k / 4):.1f}" y2="{y(vmax * k / 4):.1f}" stroke="#e8eeed"/>'
+                  f'<text x="{pl - 6}" y="{y(vmax * k / 4) + 4:.1f}" text-anchor="end" font-size="10.5" fill="#7d8b89">{vmax * k / 4:,.{nd}f}</text>' for k in range(5))
+    pts, every = [], max(1, math.ceil(len(bars) / 11))
+    for i, (name, lab, v, ex) in enumerate(bars):
+        cx = pl + (i + 0.5) * bw
+        pts.append((name, cx, None if v is None else y(v), v))
+        if v is not None:
+            out += f'<rect x="{cx - wide / 2:.1f}" y="{y(v):.1f}" width="{wide:.1f}" height="{y(0) - y(v):.1f}" rx="2" fill="{TEAL}"/>'
+        if ex is not None:
+            out += f'<line x1="{cx - wide / 2 - 1:.1f}" x2="{cx + wide / 2 + 1:.1f}" y1="{y(ex):.1f}" y2="{y(ex):.1f}" stroke="{DEEP}" stroke-width="1.6" stroke-dasharray="4 3"/>'
+        if i % every == 0:
+            out += f'<text x="{cx:.1f}" y="{h - 8}" text-anchor="middle" font-size="10.5" fill="#7d8b89">{e(lab)}</text>'
+    out += f'<text x="{pl}" y="{pt + 2}" font-size="10.5" fill="#7d8b89" dy="-1">{e(unit)}</text>' + _read_at(pt, y(0))
+    return _read_box(f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="energy">{out}</svg>', pts, w, unit, tip, more)
+
+
+# v438: a new range or detail of the power card is read in the background and only that card changes. Without the script (or
+# without an answer) the same links load the page. The choice stays in the address, so the page's own reload keeps it.
+RANGE_JS = """<script>(function(){var n=0;function go(u,id){var k=++n,c=document.getElementById('power');if(!c)return location.assign(u);c.setAttribute('aria-busy','true');
+fetch(u,{credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.text();}).then(function(h){if(k!==n)return;
+var x=new DOMParser().parseFromString(h,'text/html').getElementById('power');if(!x)throw 0;c.replaceWith(document.adoptNode(x));history.replaceState(null,'',u);if(window.plCurve)plCurve();
+var f=id&&document.getElementById(id);if(f)f.focus({preventScroll:true});}).catch(function(){if(k===n)location.assign(u);});}
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('#power a.rg');if(!a||e.metaKey||e.ctrlKey||e.shiftKey||e.button)return;e.preventDefault();go(a.href,a.id);});
+document.addEventListener('submit',function(e){var f=e.target;if(f.id!=='rgf')return;e.preventDefault();go(f.getAttribute('action')+'?'+new URLSearchParams(new FormData(f)).toString(),'rgb');});})();</script>"""
 
 
 def bar_chart(bars: Sequence[Tuple[str, float, Optional[float]]], w: int = 760, h: int = 200,

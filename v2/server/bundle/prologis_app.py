@@ -990,21 +990,24 @@ def weather_card(rg, lv, now, tt) -> str:
             f'<th class="n">{tt("Energy today", "Energía hoy")}</th></tr>{rows}</table></div><div class="small muted" style="margin-top:10px">{note}</div>{WX_JS}</div>')
 
 
+def plant_state(s, lv) -> str:
+    return lv[s.code].status if s.operating else "pre_pto"
+
+
 def state_counts(rg, lv) -> Dict[str, int]:
     out: Dict[str, int] = {}
-    for s in rg.operating:
-        out[lv[s.code].status] = out.get(lv[s.code].status, 0) + 1
+    for s in rg.sites:
+        out[plant_state(s, lv)] = out.get(plant_state(s, lv), 0) + 1
     return out
 
 
 def state_card(rg, lv, tt) -> str:
+    """How many plants are in each state. A click on a state leaves only its plants in Line by line (UI.STATE_JS)."""
     n = state_counts(rg, lv)
-    order = [k for k in ("producing", "limited", "night", "review", "no_data", "inverter_fault", "not_producing", "comm_loss", "not_connected") if n.get(k)]
-    rows = "".join(f'<tr><td>{UI.status_pill(k, tt)}</td><td class="n"><b>{n[k]}</b></td></tr>' for k in order)
-    pre = sum(1 for s in rg.sites if not s.operating)
-    rows += f'<tr><td>{UI.status_pill("pre_pto", tt)}</td><td class="n"><b>{pre}</b></td></tr>' if pre else ""
+    order = [k for k in ("producing", "limited", "night", "review", "no_data", "inverter_fault", "not_producing", "comm_loss", "not_connected", "pre_pto") if n.get(k)]
+    rows = "".join(f'<button type="button" class="stf" data-s="{k}" aria-pressed="false" aria-controls="ptree">{UI.status_pill(k, tt)}<b>{n[k]}</b></button>' for k in order)
     return (f'<div class="card"><h2>{tt("The plants now", "Las plantas ahora")}<span class="r"><a href="/sites/">{tt("All sites", "Todos los sitios")} ›</a></span></h2>'
-            f'<table class="t">{rows}</table></div>')
+            f'{rows}<div class="small muted noprint" style="margin-top:10px">{tt("Select a state to see only its plants in Line by line.", "Seleccione un estado para ver solo sus plantas en Línea por línea.")}</div></div>')
 
 
 # v435: the overview says how the service goes; the faults themselves are ARGIA's work, on the Alarms page
@@ -1293,7 +1296,7 @@ def perf_table(node: PL.Node, rows: List[Dict], lv: Dict[str, M.LiveState], vv: 
             s = n.sites[0]
             f = f'<td>{finding_pill(vv.get(s.code), tt)}</td>' if vv else ""
             here = ' class="here"' if s.code == on else ""
-            out += (f'<tr{here} data-p="{UI.e(n.key)}"><td {pad}><a href="/sites/{s.code}/">{UI.e(s.name)}</a></td><td>{UI.status_pill(lv[s.code].status, tt)}</td>'
+            out += (f'<tr{here} data-p="{UI.e(n.key)}" data-s="{plant_state(s, lv)}"><td {pad}><a href="/sites/{s.code}/">{UI.e(s.name)}</a></td><td>{UI.status_pill(lv[s.code].status, tt)}</td>'
                     f'{_perf_cells(of(n), tt, True)}{f}</tr>')
             continue
         tog = f'<button type="button" class="ptg" data-k="{UI.e(n.key)}" aria-expanded="true" title="{tt("Show or hide the plants", "Mostrar u ocultar las plantas")}">▾</button>' if many else ""
@@ -1303,6 +1306,11 @@ def perf_table(node: PL.Node, rows: List[Dict], lv: Dict[str, M.LiveState], vv: 
         out += (f'<tr class="lv-{n.level}" data-p="{UI.e(n.key)}"><td {pad}>{tog}<a href="{_place_url(n)}"><b>{UI.e(n.name)}</b></a></td><td>{st}</td>{_perf_cells(of(n), tt, False)}{"<td></td>" if vv else ""}</tr>')
     k = M.selection_kpis(rows)
     out += (f'<tr class="sum"><td><b>{tt("Total", "Total")} · {len(node.sites)} {tt("plants", "plantas")}</b></td><td>{k["operating"]} {tt("operating", "en operación")}</td>{_perf_cells([by[s.code] for s in node.sites], tt, False)}{"<td></td>" if vv else ""}</tr>')
+    if M.real() and not on:                                                          # the summary row of each state, for the filter of The plants now
+        for st in dict.fromkeys(plant_state(s, lv) for s in node.sites):
+            some = [s for s in node.sites if plant_state(s, lv) == st]
+            out += (f'<tr class="sum" data-t="{st}" hidden><td><b>{tt("Total", "Total")} · {len(some)} {tt("plant", "planta") if len(some) == 1 else tt("plants", "plantas")}</b></td><td>{UI.status_pill(st, tt)}</td>'
+                    f'{_perf_cells([by[s.code] for s in some], tt, False)}{"<td></td>" if vv else ""}</tr>')
     first = M.provider().status()["first_day"] if M.real() else ""
     per = f'{tt("since", "desde")} {dt.date.fromisoformat(first):%d %b}' if first and (now_mx().date() - dt.date.fromisoformat(first)).days < 30 else "30 d"
     th_f = f'<th>{tt("Finding", "Hallazgo")}</th>' if vv else ""
@@ -1315,7 +1323,9 @@ B.forEach(function(b){b.addEventListener('click',function(){set(b,b.getAttribute
 var open=true;function all(){open=!open;B.forEach(function(b){if(b.closest('tr').className==='lv-park')set(b,open);else set(b,true);});A.textContent=open?%s:%s;draw();}
 A.addEventListener('click',all);all();})();</script>"""
           % (json.dumps(tt("Hide the plants", "Ocultar las plantas")), json.dumps(tt("Show the plants", "Mostrar las plantas")))) if many else ""
-    return (f'<div class="card" style="margin-top:16px;overflow-x:auto" id="lines"><h2>{tt("Line by line", "Línea por línea")} {demo_tag(tt)}{btn}</h2><table class="t nosort ptree" id="ptree"><tr><th>{tt("Place", "Lugar")}</th><th>{tt("State", "Estado")}</th><th class="n">kWp</th>'
+    return (f'<div class="card" style="margin-top:16px;overflow-x:auto" id="lines"><h2>{tt("Line by line", "Línea por línea")} {demo_tag(tt)}{btn}</h2>'
+            f'<div id="ptf" class="ptf" role="status" data-n="{len(node.sites)}" data-of="{tt("of", "de")}" data-w="{tt("plants", "plantas")}" hidden><span></span><button type="button" class="btn sm ghost noprint">{tt("Show all", "Mostrar todas")}</button></div>'
+            f'<table class="t nosort ptree" id="ptree"><tr><th>{tt("Place", "Lugar")}</th><th>{tt("State", "Estado")}</th><th class="n">kWp</th>'
             f'<th class="n">kW {tt("now", "ahora")}</th><th class="n">kWh {tt("today", "hoy")}</th><th class="n">MWh {per}</th><th class="n">kWh/kWp·d</th><th class="n">{tt("Avail.", "Disp.")}</th><th class="n">PR</th>'
             f'{th_f}</tr>{out}</table>{js}</div>')
 
@@ -1607,7 +1617,7 @@ def home():
     if real:
         second = (f'<div class="grid g2"><div class="card" id="power"><h2>{power_title(sp, node.level == "all", tt)}<span class="r muted">{tt("operating plants that send data", "plantas en operación que envían datos")}</span></h2>{pick}{energy}{curve}{source_note(tt)}</div>'
                   + state_card(rg, lv, tt) + "</div>" + perf_table(node, rows, lv, vv, tt)
-                  + f'<div class="wrow">{weather_card(rg, lv, now, tt)}{service}</div>' + UI.RANGE_JS)
+                  + f'<div class="wrow">{weather_card(rg, lv, now, tt)}{service}</div>' + UI.STATE_JS + UI.RANGE_JS)
     else:
         second = f"""<div class="grid g2"><div class="card"><h2>{tt("Power today", "Potencia hoy") if node.level != "all" else tt("Portfolio power today", "Potencia del portafolio hoy")} {demo_tag(tt)}<span class="r muted">{tt("dashed: clear-sky expectation", "punteado: esperado cielo despejado")}</span></h2>{curve}</div>
 {service}</div>{perf_table(node, rows, lv, vv, tt)}"""

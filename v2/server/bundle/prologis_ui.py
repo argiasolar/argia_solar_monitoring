@@ -227,6 +227,25 @@ function pick(n){T.forEach(function(b,i){b.setAttribute('aria-expanded',i===n?'t
 var n=1;try{n=+(sessionStorage.getItem(K)||1);}catch(e){}pick(T[n]?n:1);
 T.forEach(function(b,i){b.addEventListener('click',function(){pick(i);try{sessionStorage.setItem(K,i);}catch(e){}});});})();</script>"""
 
+# v440: a state of The plants now filters Line by line. Plants of other states and the places left empty are hidden, the places
+# that stay show no sums (theirs cover every plant) and the summary row is the one of the state. Kept in this tab across reloads.
+STATE_JS = """<style>#lines{scroll-margin-top:70px}button.stf{font:inherit;color:inherit;display:flex;width:100%;min-height:44px;align-items:center;justify-content:space-between;gap:12px;padding:6px 12px;margin-top:6px;background:none;border:1px solid var(--line);border-radius:10px;cursor:pointer;text-align:left}
+button.stf:hover{border-color:var(--teal)}button.stf[aria-pressed=true]{border-color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal)}
+.ptf{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:4px 0 10px}.ptf[hidden],#ptall[hidden],.flt .off{display:none!important}
+.flt tr[data-p]:not([data-s]):not(.off){display:table-row!important}.flt tr[data-s]:not(.off){display:table-row!important}.flt tr[data-p]:not([data-s])>td:nth-child(n+2){color:transparent;user-select:none}.flt tr[data-p]:not([data-s])>td:nth-child(n+2)>*{visibility:hidden}.flt .ptg{display:none}</style>
+<script>(function(){var T=document.getElementById('ptree'),N=document.getElementById('ptf'),A=document.getElementById('ptall'),K='pl_state';if(!T||!N)return;
+var B=[].slice.call(document.querySelectorAll('button.stf')),R=[].slice.call(T.querySelectorAll('tr[data-p]')),sums=[].slice.call(T.querySelectorAll('tr.sum')),cur='';
+function show(k){var b=B.filter(function(x){return x.dataset.s===k;})[0];cur=b?k:'';B.forEach(function(x){x.setAttribute('aria-pressed',x===b?'true':'false');});
+var hit=R.filter(function(r){return r.dataset.s===cur;}).map(function(r){return r.dataset.p;});
+R.forEach(function(r){var on=!cur||(r.dataset.s?r.dataset.s===cur:hit.some(function(p){return p.indexOf(r.dataset.p+'/')===0;}));r.classList.toggle('off',!on);});
+sums.forEach(function(r){r.hidden=(r.dataset.t||'')!==cur;});T.classList.toggle('flt',!!cur);if(A)A.hidden=!!cur;N.hidden=!cur;
+if(cur)N.firstChild.textContent=b.querySelector('.pill').textContent+': '+hit.length+' '+N.dataset.of+' '+N.dataset.n+' '+N.dataset.w;}
+function pick(k){show(k);try{sessionStorage.setItem(K,cur);}catch(e){}}
+B.forEach(function(b){b.addEventListener('click',function(){pick(b.dataset.s===cur?'':b.dataset.s);
+var c=document.getElementById('lines');if(cur&&c.getBoundingClientRect().top>innerHeight-160)c.scrollIntoView({block:'start'});});});
+N.querySelector('button').addEventListener('click',function(){var b=B.filter(function(x){return x.dataset.s===cur;})[0];pick('');if(b)b.focus({preventScroll:true});});
+var k='';try{k=sessionStorage.getItem(K)||'';}catch(e){}if(k)show(k);})();</script>"""
+
 # v436: the pins of the portfolio map. Cities are rings (a slice per state, the number of plants inside), a city opens into its
 # parks and a park into its plants, spread around their place so that none hides another. Near enough to see the roofs
 # (zoom NEAR) every plant stands at its own coordinates. Needs in scope: m (map), P (points), LB (words), pop, esc.

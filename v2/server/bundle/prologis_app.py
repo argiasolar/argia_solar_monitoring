@@ -711,20 +711,29 @@ def site_photo_file(code):
     return send_file(f, mimetype="image/jpeg", max_age=86400)
 
 
-def _map_points(rg: R.Registry, lv: Dict[str, M.LiveState], projects: bool) -> List[Dict]:
-    pts = []
+PIN_ORDER = ("inverter_fault", "not_producing", "review", "comm_loss", "no_data", "not_connected", "limited", "pre_pto", "night", "producing")
+
+
+def _map_points(rg: R.Registry, lv: Dict[str, M.LiveState], projects: bool, tt) -> List[Dict]:
+    """The plants (and projects) of the map: where, which colour and state, and the city and park their pin opens from."""
+    pts, pl = [], PL.Places(rg.sites)
+    rank = lambda st: PIN_ORDER.index(st) if st in PIN_ORDER else len(PIN_ORDER)              # noqa: E731
     for s in rg.sites:
         st = lv[s.code]
         pts.append({"lat": s.lat, "lon": s.lon, "c": MAP_COL.get(st.status, "#999"), "code": s.code, "name": s.name,
                     "kwp": s.kwp, "kw": st.kw_now, "kwh": st.kwh_today, "st": st.status, "approx": s.geo_approx,
                     "url": f"/sites/{s.code}/", "g": "op" if s.operating else "pre", "sub": s.city,
+                    "ct": pl.city(s), "pk": s.park or pl.city(s), "rk": rank(st.status),
                     "ph": f"/sites/{s.code}/photo.jpg" if site_photo(s.code) else ""})
     if projects:
         for p in rg.projects:
             if p.lat is not None and not rg.site(p.site_code):
+                near = min(rg.sites, key=lambda s: (s.lat - p.lat) ** 2 + (s.lon - p.lon) ** 2, default=None)      # the city it is built in
+                far = near is None or (near.lat - p.lat) ** 2 + (near.lon - p.lon) ** 2 > 1
                 pts.append({"lat": p.lat, "lon": p.lon, "c": UI.DEEP, "code": p.id, "name": p.name, "kwp": p.kwp or 0,
                             "kw": None, "kwh": 0, "st": "project:" + p.stage, "approx": True, "url": "/projects/",
-                            "g": "epc", "sub": p.kind})
+                            "g": "epc", "sub": p.kind,
+                            "ct": (p.city or p.name) if far else pl.city(near), "pk": tt("Projects", "Proyectos"), "rk": len(PIN_ORDER)})
     return pts
 
 
@@ -770,7 +779,7 @@ def map_block(rg: R.Registry, lv: Dict[str, M.LiveState], h_cls: str = "", proje
     the tiles (see map_page) total what stays ticked. The choice is kept in
     this browser (localStorage, per-viewer convenience only)."""
     tt = t()
-    pts = _map_points(rg, lv, projects)
+    pts = _map_points(rg, lv, projects, tt)
     for p in pts:                                       # v333: the popup card's numbers (map page)
         if extra and p["code"] in extra:
             p["x"] = extra[p["code"]]
@@ -818,21 +827,18 @@ def map_block(rg: R.Registry, lv: Dict[str, M.LiveState], h_cls: str = "", proje
     status = '<div class="legend small" style="margin-top:8px">' + "".join(dot(*x) for x in dots) + "</div>" + pv_legend
     js_sel = ""
     if sel:
-        js_sel = """var KEY='pl_map_hide_v1',HID={};try{var s=localStorage.getItem(KEY);HID=s?JSON.parse(s)||{}:{};}catch(e){HID={};}
-function fit(){var b=[];P.forEach(function(p){if(!HID[p.code]&&p.g!=='epc')b.push([p.lat,p.lon]);});
-if(!b.length)P.forEach(function(p){if(!HID[p.code])b.push([p.lat,p.lon]);});if(b.length)m.fitBounds(b,{padding:[30,30],maxZoom:13});}
-function apply(k,hide){var cb=document.querySelector('.ptog[data-k="'+k+'"]');if(cb)cb.checked=!hide;
-if(MK[k]){if(hide)m.removeLayer(MK[k]);else MK[k].addTo(m);}if(hide)HID[k]=1;else delete HID[k];}
+        js_sel = """var KEY='pl_map_hide_v1';try{var s=localStorage.getItem(KEY);HID=s?JSON.parse(s)||{}:{};}catch(e){HID={};}
+function apply(k,hide){var cb=document.querySelector('.ptog[data-k="'+k+'"]');if(cb)cb.checked=!hide;if(hide)HID[k]=1;else delete HID[k];}
 function refresh(){try{localStorage.setItem(KEY,JSON.stringify(HID));}catch(e){}
 document.querySelectorAll('.gtog').forEach(function(g){var grp=P.filter(function(p){return p.g===g.dataset.g;});
 var on=grp.filter(function(p){return !HID[p.code];}).length;g.checked=on===grp.length&&on>0;g.indeterminate=on>0&&on<grp.length;});
-if(window.plTiles)window.plTiles(HID);fit();}
+if(window.plTiles)window.plTiles(HID);if(AT.c)draw();else start();}
 P.forEach(function(p){if(HID[p.code])apply(p.code,true);});
 document.querySelectorAll('.ptog').forEach(function(cb){cb.addEventListener('change',function(){apply(cb.dataset.k,!cb.checked);refresh();});});
 document.querySelectorAll('.gtog').forEach(function(g){g.addEventListener('change',function(){
 P.forEach(function(p){if(p.g===g.dataset.g)apply(p.code,!g.checked);});refresh();});});refresh();"""
     else:
-        js_sel = "fitAll();"
+        js_sel = "start();"
     pv_js = ""
     if pv:
         # off until the reader switches it on (at site zoom it would only tint the streets).
@@ -844,7 +850,13 @@ P.forEach(function(p){if(p.g===g.dataset.g)apply(p.code,!g.checked);});refresh()
                      "pr": tt("Performance ratio 30 d", "Performance ratio 30 d"), "av": tt("Availability 30 d", "Disponibilidad 30 d"),
                      "tk": tt("Open tickets", "Tickets abiertos"), "open": tt("Open the site", "Abrir el sitio"),
                      "approx": tt("approximate location", "ubicación aproximada"),
-                     "st": {"producing": tt("producing", "produciendo"), "night": tt("night", "noche"),
+                     "all": tt("All cities", "Todas las ciudades"), "prj": tt("EPC project", "Proyecto EPC"), "site1": tt("site", "sitio"), "siten": tt("sites", "sitios"),
+                     "h1": tt("Select a city to open it", "Elija una ciudad para abrirla"), "h2": tt("Select a park to see its sites", "Elija un parque para ver sus sitios"),
+                     "h3": tt("Select a site to see its details", "Elija un sitio para ver su detalle"),
+                     # the words under a ring: alerts are for ARGIA, Prologis reads what ARGIA is checking
+                     **({"bad": M.ALERT_STATUS, "bad1": tt("alert", "alerta"), "badn": tt("alerts", "alertas"), "bad0": tt("No alerts", "Sin alertas")} if argia_user() or not M.real()
+                        else {"bad": ["review"], "bad1": tt("being checked", "en revisión"), "badn": tt("being checked", "en revisión"), "bad0": ""}),
+                     "st": {"producing": tt("producing", "produciendo"), "pre_pto": tt("before PTO", "antes de PTO"), "night": tt("night", "noche"),
                             "inverter_fault": tt("inverter fault", "falla de inversor"), "comm_loss": tt("communication loss", "sin comunicación"),
                             "not_producing": tt("not producing", "sin producir"), "limited": tt("nothing to feed", "sin consumo"), "review": tt("ARGIA is checking", "ARGIA revisando"),
                             "no_data": tt("no data", "sin datos"), "not_connected": tt("not connected yet", "aún sin conexión")}},
@@ -852,9 +864,9 @@ P.forEach(function(p){if(p.g===g.dataset.g)apply(p.code,!g.checked);});refresh()
     return f"""<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>.leaflet-control-layers label{{display:flex;align-items:center;gap:6px;margin:2px 0;font-weight:500;font-size:12.5px;color:#1d2a35}}.leaflet-control-layers input{{width:auto;margin:0;padding:0;height:auto}}.leaflet-control-layers-separator{{margin:5px 0}}
 .mpop img.ph{{display:block;width:100%;height:120px;object-fit:cover;border-radius:6px;margin:0 0 8px;background:#eef0f2}}.mpop table{{border-collapse:collapse;margin:6px 0;width:100%}}.mpop td{{padding:2px 0;border-bottom:1px solid #eef0f2;font-size:12.5px}}.mpop td.n{{text-align:right;padding-left:14px}}</style>
-<div id="map" class="{h_cls}"></div><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+{UI.PIN_CSS}<div id="map" class="{h_cls}"></div><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 {status}{legend}
-<script>(function(){{var P={json.dumps(pts)};var m=L.map('map',{{scrollWheelZoom:false}});var MK={{}};
+<script>(function(){{var P={json.dumps(pts)};var m=L.map('map',{{scrollWheelZoom:false}});
 var st=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',{{attribution:'&copy; Esri',maxZoom:19}}).addTo(m);
 var sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}',{{attribution:'&copy; Esri, Maxar, Earthstar Geographics',maxZoom:19}});
 var OV={{}};{pv_js}
@@ -867,12 +879,7 @@ function pop(p){{var r=function(k,v){{return '<tr><td>'+k+'</td><td class="n"><b
  if(p.x){{t+=r(LB.e30,n0(p.x.e30/1000,1)+' MWh')+(p.x.pr==null?'':r(LB.pr,(p.x.pr*100).toFixed(1)+' %'))+(p.x.av==null?'':r(LB.av,(p.x.av*100).toFixed(2)+' %'))+r(LB.tk,p.x.tk);}}
  return '<div class="mpop">'+(p.ph?'<img class="ph" src="'+p.ph+'" alt="">':'')+'<b>'+esc(p.name)+'</b><div class="small muted">'+esc(p.code)+' · '+n0(p.kwp)+' kWp · '+esc(LB.st[p.st]||p.st.replace('_',' '))+'</div>'
   +(t?'<table>'+t+'</table>':'')+(p.approx?'<div class="small muted"><i>'+LB.approx+'</i></div>':'')+'<a href="'+p.url+'">'+LB.open+' ›</a></div>';}}
-P.forEach(function(p){{var r=Math.max(7,Math.min(16,Math.sqrt(p.kwp||100)/2.2));
-var mk=L.circleMarker([p.lat,p.lon],{{radius:r,color:'#fff',weight:2,fillColor:p.c,fillOpacity:.95}}).addTo(m);MK[p.code]=mk;
-mk.bindPopup(pop(p),{{minWidth:240,maxWidth:280}});}});
-function fitAll(){{var b=[];P.forEach(function(p){{if(p.g!=='epc')b.push([p.lat,p.lon]);}});if(!b.length)P.forEach(function(p){{b.push([p.lat,p.lon]);}});
-if(b.length)m.fitBounds(b,{{padding:[30,30],maxZoom:13}});}}
-{js_sel}}})();</script>"""
+{UI.PIN_JS}{js_sel}}})();</script>"""
 
 
 
@@ -1536,7 +1543,7 @@ set('st_kwh',f(k.kwh_today/1000,2));set('st_e30',f(k.mwh_30d,0));set('st_e30_d',
 set('st_av',k.operating?f(k.availability_30d*100,2):'-');set('st_pr',k.operating?f(k.pr_30d*100,1):'-');
 set('st_tk',tkn);if(LB.alerts)set('st_tk_d',k.alerts+' '+LB.alerts);}};}})();</script>"""
     body = (f'<div class="kick">{tt("Portfolio map", "Mapa del portafolio")}</div><h1 class="pt">{len(rg.sites)} {tt("rooftops", "techos")} · {UI.num(rg.kwp_total / 1000, 2)} MWp</h1>'
-            f'<p class="muted small">{tt("Locations are approximate (industrial park level) until exact coordinates are captured at onboarding.", "Ubicaciones aproximadas (a nivel parque industrial) hasta registrar coordenadas exactas en el onboarding.")}</p>'
+            f'<p class="muted small">{tt("Locations are approximate (industrial park level) until exact coordinates are captured at onboarding.", "Ubicaciones aproximadas (a nivel parque industrial) hasta registrar coordenadas exactas en el onboarding.")} {tt("Inside a city, parks and sites are spread around it so that each one can be selected; zoom in to see them in their place.", "Dentro de una ciudad, los parques y sitios se separan a su alrededor para poder elegir cada uno; acérquese para verlos en su lugar.")}</p>'
             + tiles + script + '<div style="margin-top:14px">' + map_block(rg, lv, mode="select", extra={
                 r["code"]: {"e30": r["e30"], "pr": (r["epr"] / r["irr_kwp"]) if r["irr_kwp"] else (None if M.real() else 0.0),
                             "av": r["av"] if r["avk"] else None, "tk": r["tk"]}

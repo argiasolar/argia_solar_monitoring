@@ -114,7 +114,7 @@ label{font-size:12px;font-weight:700;color:var(--ink2);display:block;margin:10px
 .tl .ev:before{content:"";position:absolute;left:-23px;top:5px;width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid var(--teal)}
 .chip{display:inline-flex;gap:6px;align-items:center;background:#f1f6f5;border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12.5px}
 #map{height:620px;border-radius:16px;border:1px solid var(--line);position:relative;z-index:0;isolation:isolate}
-.mini-map{height:330px!important}
+.mini-map{height:460px!important}
 @media(max-width:700px){.brand .tag{display:none}.kpis{grid-template-columns:1fr 1fr}.hero .glow{display:none}.hero h1{font-size:24px}
 main{padding:14px 12px 40px}.hero{padding:20px 18px}.kpi .v{font-size:21px}table.t{font-size:12.5px}.pstep{display:none}.topin{padding:8px 12px;gap:10px}
 .brand img.pl{height:24px}.brand img.pl.rev{height:34px}.brand img.ar{height:17px}nav.main a{padding:6px 9px;font-size:12.5px}.row{grid-template-columns:1fr}}
@@ -225,6 +225,53 @@ KPI_JS = """<script>(function(){var T=[].slice.call(document.querySelectorAll('b
 function pick(n){T.forEach(function(b,i){b.setAttribute('aria-expanded',i===n?'true':'false');document.getElementById(b.getAttribute('aria-controls')).hidden=i!==n;});}
 var n=1;try{n=+(sessionStorage.getItem(K)||1);}catch(e){}pick(T[n]?n:1);
 T.forEach(function(b,i){b.addEventListener('click',function(){pick(i);try{sessionStorage.setItem(K,i);}catch(e){}});});})();</script>"""
+
+# v436: the pins of the portfolio map. Cities are rings (a slice per state, the number of plants inside), a city opens into its
+# parks and a park into its plants, spread around their place so that none hides another. Near enough to see the roofs
+# (zoom NEAR) every plant stands at its own coordinates. Needs in scope: m (map), P (points), LB (words), pop, esc.
+PIN_CSS = """<style>.pin{display:block;position:relative;width:44px;height:44px;font-family:inherit;color:#14211f;cursor:pointer}
+.pin .rg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px #fff,0 1px 5px rgba(20,33,31,.45)}
+.pin .rg i{border-radius:50%;background:#fff;font:700 15px/1 inherit;font-style:normal;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center}
+.pin .lb{position:absolute;background:#fff;border-radius:6px;padding:2px 7px;white-space:nowrap;line-height:1.3;font-size:13px;box-shadow:0 1px 4px rgba(20,33,31,.25)}.pin .lb b{display:block;font-size:14px}
+.pin .R{left:50px;top:3px}.pin .L{right:50px;top:3px;text-align:right}.pin .U{left:50%;top:44px;transform:translateX(-50%);text-align:center}
+.pinm:hover,.pinm:focus{z-index:10000!important}.pinm:hover .rg,.pinm:focus .rg{box-shadow:0 0 0 3px #14211f}.pinm:focus{outline:0}
+.mcr{background:#fff;border-radius:10px;padding:3px;display:flex;flex-wrap:wrap;align-items:center;box-shadow:0 1px 5px rgba(20,33,31,.35)}.mcr button{border:0;background:none;font:700 13px/1.2 inherit;font-weight:700;font-size:13px;color:#05706a;border-radius:8px;min-height:34px;padding:0 9px;cursor:pointer}
+.mcr button[aria-current]{background:#ddebe8;color:#1b4d4a}.mcr span{font-size:12px;color:#55655f;padding:0 8px}@media print{.mcr{display:none}}</style>"""
+PIN_JS = """var HID={},NEAR=14,AT={c:null,k:null},LY=L.layerGroup().addTo(m),BAR=L.control({position:'bottomleft'});
+BAR.onAdd=function(){var d=L.DomUtil.create('div','mcr');L.DomEvent.disableClickPropagation(d);return d;};BAR.addTo(m);
+function vis(){return P.filter(function(p){return !HID[p.code];});}
+function uniq(l,k){var o=[];l.forEach(function(p){if(o.indexOf(p[k])<0)o.push(p[k]);});return o;}
+function mid(l){var a=0,b=0;l.forEach(function(p){a+=p.lat;b+=p.lon;});return L.latLng(a/l.length,b/l.length);}
+function note(l){var n=l.filter(function(p){return LB.bad.indexOf(p.st)>=0;}).length;return n?n+' '+(n>1?LB.badn:LB.bad1):LB.bad0||l.length+' '+(l.length>1?LB.siten:LB.site1);}
+function pie(l){var d=0,s=l.slice().sort(function(a,b){return a.rk-b.rk;}),o=[],i=0,j;while(i<s.length){j=i;while(j<s.length&&s[j].c===s[i].c)j++;
+o.push(s[i].c+' '+(d/s.length*360).toFixed(1)+'deg '+(j/s.length*360).toFixed(1)+'deg');d=j;i=j;}return 'conic-gradient('+o.join(',')+')';}
+function pin(at,name,sub,n,bg,side,go,z){var w=n?Math.round(36+Math.min(n,26)*.55):26;
+var k=L.marker(at,{keyboard:true,riseOnHover:true,zIndexOffset:z||0,icon:L.divIcon({className:'pinm',iconSize:[44,44],iconAnchor:[22,22],popupAnchor:[0,-14],
+html:'<span class="pin"><span class="rg" style="width:'+w+'px;height:'+w+'px;background:'+bg+'">'+(n?'<i style="width:'+(w-14)+'px;height:'+(w-14)+'px">'+n+'</i>':'')+'</span>'+(side?'<span class="lb '+side+'"><b>'+esc(name)+'</b>'+esc(sub)+'</span>':'')+'</span>'})}).addTo(LY);
+var e=k.getElement();if(e){e.setAttribute('role','button');e.setAttribute('aria-label',(n?n+' ':'')+name+', '+sub);}if(go)k.on('click',go);return k;}
+function site(p,at,side){var w=LB.st[p.st]||LB.prj;return pin(at,p.name,w.charAt(0).toUpperCase()+w.slice(1),0,p.c,side,null,-p.rk).bindPopup(pop(p),{minWidth:240,maxWidth:280});}
+function ring(l,o,i,n){var s=m.getSize(),a=-Math.PI/2+(n===2?Math.PI/2:0)+i*2*Math.PI/n,f=n>9&&i%2?.58:1,z=m.getZoom();if(n===1)return o;
+return m.unproject(m.project(o,z).add([Math.min(270,s.x*(n<4?.24:.33))*f*Math.cos(a),Math.min(205,s.y*(n<4?.22:.31))*f*Math.sin(a)-10]),z);}
+function lead(a,b){L.polyline([a,b],{color:'#1b4d4a',weight:1.5,dashArray:'3 4',interactive:false}).addTo(LY);}
+function open(c,k){var l=vis().filter(function(p){return p.ct===c&&(!k||p.pk===k);});if(!l.length)return top();
+var ks=uniq(l,'pk');AT={c:c,k:k||(ks.length===1?ks[0]:null)};var z=AT.k?11:10;m.closePopup();m.setView(mid(l),z,{animate:false});draw();}
+function top(){AT={c:null,k:null};m.closePopup();fitAll();draw();}
+function draw(){LY.clearLayers();var v=vis(),z=m.getZoom(),l,o;
+if(AT.c){l=v.filter(function(p){return p.ct===AT.c&&(!AT.k||p.pk===AT.k);});if(!l.length)AT={c:null,k:null};}
+if(z>=NEAR){v.forEach(function(p){site(p,[p.lat,p.lon],'U');});}
+else if(!AT.c){var cs=uniq(v,'ct').map(function(c){var q=v.filter(function(p){return p.ct===c;});return {c:c,l:q,at:m.project(mid(q),z)};});
+for(var t=0;t<12;t++)cs.forEach(function(a,i){cs.forEach(function(b,j){if(j<=i)return;var d=b.at.subtract(a.at),r=Math.sqrt(d.x*d.x+d.y*d.y)||1,g=(54-r)/2;if(g>0){var u=L.point(d.x/r||1,d.y/r);a.at=a.at.subtract(u.multiplyBy(g));b.at=b.at.add(u.multiplyBy(g));}});});
+cs.forEach(function(a){var left=cs.some(function(b){return b!==a&&b.at.x>=a.at.x&&b.at.x-a.at.x<200&&Math.abs(b.at.y-a.at.y)<60;});
+pin(m.unproject(a.at,z),a.c,note(a.l),a.l.length,pie(a.l),left?'L':'R',function(){open(a.c);});});}
+else{o=mid(l);if(!AT.k){var ks=uniq(l,'pk');ks.forEach(function(k,i){var q=l.filter(function(p){return p.pk===k;}),at=ring(q,o,i,ks.length);lead(o,at);pin(at,k,note(q),q.length,pie(q),'U',function(){open(AT.c,k);});});}
+else l.forEach(function(p,i){var at=ring(p,o,i,l.length);if(l.length>1)lead(o,at);site(p,at,'U');});}
+var b=BAR.getContainer();b.innerHTML='';function step(t,on,go){var e=document.createElement('button');e.type='button';e.textContent=t;if(on)e.setAttribute('aria-current','true');e.addEventListener('click',go);b.appendChild(e);}
+step(LB.all,!AT.c,top);if(AT.c){var c=AT.c,k=AT.k,many=uniq(P.filter(function(p){return p.ct===c;}),'pk').length>1;step('\u203a '+c,!k||!many,function(){open(c);});if(k&&many)step('\u203a '+k,true,function(){open(c,k);});}
+var h=document.createElement('span');h.textContent=AT.k||z>=NEAR?LB.h3:AT.c?LB.h2:LB.h1;b.appendChild(h);}
+function fitAll(){var b=vis().filter(function(p){return p.g!=='epc';});if(!b.length)b=vis();if(b.length)m.fitBounds(b.map(function(p){return [p.lat,p.lon];}),{padding:[46,40],maxZoom:10,animate:false});}
+function start(){var c=uniq(vis(),'ct');if(c.length===1)open(c[0]);else top();}
+m.on('zoomend',function(){if(AT.c&&m.getZoom()<8)AT={c:null,k:null};if(m._popup&&m._popup.isOpen())m.closePopup();draw();});
+"""
 
 CURVE_JS = """<script>(function(){document.querySelectorAll('.pcurve').forEach(function(C){if(C.dataset.on)return;C.dataset.on='1';
 var P=JSON.parse(C.dataset.p),W=+C.dataset.w,S=C.querySelector('svg'),G=C.querySelector('.pc-at'),L=G.querySelector('line'),D=G.querySelector('circle'),B=C.querySelector('.pc-tip'),i=P.length-1;

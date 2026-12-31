@@ -115,7 +115,7 @@ def test_argia_sees_the_details(env):
     cl = _in(env, "operator")
     h = _get(cl, "/sites/TST001/")
     assert "Inverter fault" in h and "At zero since 2026-12-09" in h and "Test rule" in h and "ARGIA only" in h
-    assert "Live alerts" in _get(cl, "/") and "Test rule" in _get(cl, "/alarms/")
+    assert "Live alerts" not in _get(cl, "/") and 'href="/alarms/"' in _get(cl, "/") and "Test rule" in _get(cl, "/alarms/")
     assert "Not connected yet" in _get(cl, "/sites/TST003/")
 
 

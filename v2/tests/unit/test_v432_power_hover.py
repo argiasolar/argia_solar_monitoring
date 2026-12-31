@@ -36,7 +36,7 @@ def test_the_plant_page_reads_its_own_power(env):                     # noqa: F8
     p = json.loads(html.unescape(re.search(r'data-p="([^"]*)"', h).group(1)))
     day = MS.provider(str(env[2] / "hark.db")).day("TST001", 400.0, DAY)
     want = {a: None if v is None else round(v, 1) for a, v in day.series}
-    assert p and all(want[a] == v for a, _x, _y, v in p) and any(v for *_x, v in p)
+    assert p and all(want[x[0]] == x[3] for x in p) and any(x[3] for x in p)
     assert 'data-unit="kW"' in h
 
 
@@ -85,13 +85,48 @@ def test_every_inverter_is_expected_to_produce_silent_or_not(env):              
     assert none["compared"] == 1 and none["expected_kwh"] == one["expected_kwh"]
     h = _get(_in(env, "operator"), "/")
     assert "1 plant" in h and "not sending data" in h
-    assert "not sending data" not in _get(_in(env, "manager"), "/")
+    assert "1 plant not sending data" in _get(_in(env, "manager"), "/")             # Prologis sees both lines, so also why they part
 
 
-@pytest.mark.parametrize("role,sees", [("operator", True), ("admin", True), ("manager", False), ("viewer", False)])
-def test_energy_for_everybody_expected_for_argia(env, role, sees):                # noqa: F811
+def test_silent_text_counts_plants_and_single_inverters(env):                     # noqa: F811
+    pa = env[0] if isinstance(env, tuple) else env
+    from types import SimpleNamespace as NS
+    rg = NS(operating=[NS(code="A"), NS(code="B")])
+    for silent in ("comm_loss", "no_data"):                                       # ARGIA's word and Prologis' word for it
+        lv = {"A": NS(status="producing", now={"silent": ["1", "2"]}), "B": NS(status=silent, now=None)}
+        assert pa.silent_text(rg, lv, lambda a, b: a) == "1 plant and 2 inverters not sending data"
+
+
+@pytest.mark.parametrize("role", ["operator", "manager", "viewer"])
+def test_the_power_card_is_the_same_for_every_role(env, role):                # noqa: F811
     h = _get(_in(env, role), "/")
     assert "produced so far" in h and "<span>Energy so far</span>" in h
     p = json.loads(html.unescape(re.search(r'data-p="([^"]*)"', h).group(1)))
-    assert {len(x) for x in p} == {6 if sees else 5} and p[-1][-1].endswith("Wh")
-    assert ("<span>Expected</span>" in h) is sees and ("of expected" in h) is sees and ("stroke-dasharray" in h.split('class="pcurve"')[1].split("</svg>")[0]) is sees
+    assert {len(x) for x in p} == {6} and p[-1][-1].endswith("Wh")
+    assert "<span>Expected</span>" in h and "stroke-dasharray" in h.split('class="pcurve"')[1].split("</svg>")[0] and "of expected" in h
+    card = lambda x: x.split('class="psum">')[1].split("</svg>")[0]                 # noqa: E731
+    assert card(h) == card(_get(_in(env, "admin"), "/"))
+
+
+def _card(h):
+    return h.split('class="psum">')[1].split("</svg>")[0]
+
+
+def test_the_plant_page_shows_its_expected_to_every_role(env):                   # noqa: F811
+    one = _get(_in(env, "manager"), "/sites/TST001/")
+    assert _card(one) == _card(_get(_in(env, "admin"), "/sites/TST001/"))
+    assert "of expected" in one and "<span>Expected</span>" in one and "stroke-dasharray" in _card(one)
+    assert "plants compared" not in one
+    d = _day(env, ["TST001"])
+    p = json.loads(html.unescape(re.search(r'data-p="([^"]*)"', one).group(1)))
+    at = dict((x[0], x[3]) for x in d["slots"])
+    assert p[60][0] in at and p[60][4] == f"{at[p[60][0]]:,.0f} kW"
+    assert f'{100 * d["kwh"] / d["expected_kwh"]:.0f}%' in _card(one)
+
+
+def test_the_silent_plant_is_still_expected_on_its_page(env):                    # noqa: F811
+    h = _get(_in(env, "manager"), "/sites/TST002/")                               # silent since 12:00
+    assert "Not sending data" in _card(h) and "1 plant" not in _card(h)
+    p = json.loads(html.unescape(re.search(r'data-p="([^"]*)"', h).group(1)))
+    late = [x for x in p if x[0] > "12:10" and x[3] is None]
+    assert late and late[0][4].endswith(" kW") and late[0][4] != "0.0 kW"          # no reading, but the sun was there

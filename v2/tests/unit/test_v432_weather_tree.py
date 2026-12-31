@@ -1,4 +1,4 @@
-"""v432 - "Weather at the plants" as a tree: city > park > plant, measured against estimated, and the alerts for ARGIA only."""
+"""v432 - "Weather at the plants" as a tree: city > park > plant, measured against estimated. v435: no alerts in it."""
 import dataclasses
 import datetime as dt
 import re
@@ -31,8 +31,8 @@ def test_measured_plain_and_estimate_marked(env):                     # noqa: F8
 
 
 @pytest.mark.parametrize("lang,word", [("en", "Collapse all"), ("es", "Contraer todo")])
-def test_alerts_column_is_for_argia_only(env, lang, word):            # noqa: F811
-    for role, cols in (("operator", 7), ("manager", 6)):
+def test_the_weather_is_the_same_for_everybody(env, lang, word):      # noqa: F811
+    for role, cols in (("operator", 6), ("manager", 6)):
         cl = _in(env, role)
         cl.set_cookie("pl_lang", lang)
         h = _get(cl, "/")

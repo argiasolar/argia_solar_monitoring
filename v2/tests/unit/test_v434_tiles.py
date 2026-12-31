@@ -20,13 +20,24 @@ def test_every_tile_of_the_overview_has_its_explanation(env, role, lang, title):
     assert len(ids) == 6 and all(h.count(f'<div id="{i}"') == 1 for i in ids) and title in h
     assert h.count('aria-expanded="true" aria-controls="kpx') == 1
     x = h.split('class="kpx"')[1].split('<div class="grid')[0]
-    assert ('href="#alerts"' in x) is ('id="alerts"' in h) is (role == "operator")      # Prologis sees no faults
+    assert ('href="/alarms/"' in x) is (role == "operator")            # Prologis sees no faults
     assert ("live alerts" in x or "alertas en vivo" in x) is (role == "operator")
 
 
-def test_the_plant_page_keeps_plain_tiles(env):                      # noqa: F811
-    h = _plain(_get(_in(env, "operator"), "/sites/TST001/"))
-    assert h.count('<div class="kpi">') == 6 and 'class="kpx"' not in h and "Performance ratio 30 days" in h
+@pytest.mark.parametrize("role", ["operator", "manager"])
+def test_the_tiles_of_a_plant_open_too(env, role):                   # noqa: F811
+    h = _plain(_get(_in(env, role), "/sites/TST001/"))
+    ids = re.findall(r'class="kpi" aria-expanded="\w+" aria-controls="(\w+)"', h)
+    assert len(ids) == 6 and all(h.count(f'<div id="{i}"') == 1 for i in ids)
+    x = h.split('class="kpx"')[1].split('<div id="monitoring"')[0]
+    assert "of its 400 kWp" in x and "kWh for each kWp" in x and "Yesterday, the whole day" in x
+    assert 'href="#tickets"' in x and 'id="tickets"' in h
+    assert ('href="/alarms/"' in x) is ("live alerts" in x) is (role == "operator")
+
+
+def test_a_silent_plant_says_so(env):                                # noqa: F811
+    x = _plain(_get(_in(env, "manager"), "/sites/TST002/")).split('id="kpx1"')[1].split("</div>")[0]
+    assert "No data now." in x and "Last reading" in x
 
 
 def test_the_projects_are_on_their_own_page_only(env):               # noqa: F811

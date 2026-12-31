@@ -821,7 +821,7 @@ def map_block(rg: R.Registry, lv: Dict[str, M.LiveState], h_cls: str = "", proje
         dots = [(UI.LIME, tt("Producing", "Produciendo"))]
         dots += ([(UI.RED, tt("Inverter fault or not producing", "Falla de inversor o sin producir")), (UI.AMBER, tt("Communication loss", "Sin comunicación")),
                   ("#b9c2c0", tt("Not connected yet", "Aún sin conexión"))] if argia_user()
-                 else [(UI.AMBER, tt("ARGIA is checking", "ARGIA revisando")), ("#b9c2c0", tt("No data", "Sin datos"))])
+                 else [(UI.AMBER, tt("Needs attention", "Requiere atención")), ("#b9c2c0", tt("No data", "Sin datos"))])
     else:
         dots = [(UI.LIME, tt("Producing", "Produciendo")), (UI.RED, tt("Inverter fault", "Falla de inversor")), (UI.AMBER, tt("Communication loss", "Sin comunicación"))]
     dots += [("#7f8c8a", tt("Night", "Noche")), (UI.SKY, tt("Before PTO", "Antes de PTO"))] + ([(UI.DEEP, tt("EPC project", "Proyecto EPC"))] if projects else [])
@@ -854,12 +854,12 @@ P.forEach(function(p){if(p.g===g.dataset.g)apply(p.code,!g.checked);});refresh()
                      "all": tt("All cities", "Todas las ciudades"), "prj": tt("EPC project", "Proyecto EPC"), "site1": tt("site", "sitio"), "siten": tt("sites", "sitios"),
                      "h1": tt("Select a city to open it", "Elija una ciudad para abrirla"), "h2": tt("Select a park to see its sites", "Elija un parque para ver sus sitios"),
                      "h3": tt("Select a site to see its details", "Elija un sitio para ver su detalle"),
-                     # the words under a ring: alerts are for ARGIA, Prologis reads what ARGIA is checking
+                     # the words under a ring: alerts are for ARGIA, Prologis reads which plants need attention
                      **({"bad": M.ALERT_STATUS, "bad1": tt("alert", "alerta"), "badn": tt("alerts", "alertas"), "bad0": tt("No alerts", "Sin alertas")} if argia_user() or not M.real()
-                        else {"bad": ["review"], "bad1": tt("being checked", "en revisión"), "badn": tt("being checked", "en revisión"), "bad0": ""}),
+                        else {"bad": ["review"], "bad1": tt("needs attention", "requiere atención"), "badn": tt("need attention", "requieren atención"), "bad0": ""}),
                      "st": {"producing": tt("producing", "produciendo"), "pre_pto": tt("before PTO", "antes de PTO"), "night": tt("night", "noche"),
                             "inverter_fault": tt("inverter fault", "falla de inversor"), "comm_loss": tt("communication loss", "sin comunicación"),
-                            "not_producing": tt("not producing", "sin producir"), "limited": tt("nothing to feed", "sin consumo"), "review": tt("ARGIA is checking", "ARGIA revisando"),
+                            "not_producing": tt("not producing", "sin producir"), "limited": tt("nothing to feed", "sin consumo"), "review": tt("needs attention", "requiere atención"),
                             "no_data": tt("no data", "sin datos"), "not_connected": tt("not connected yet", "aún sin conexión")}},
                     ensure_ascii=False)
     return f"""<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
@@ -1016,15 +1016,16 @@ FAULT_STATUS = ("inverter_fault", "not_producing", "review")
 
 
 def service_counts(rg: R.Registry, lv: Dict[str, M.LiveState], tks: List) -> Dict[str, int]:
-    """The operating plants: working normally, handled (a ticket of the same kind is open), under review (none is),
-    not connected. The numbers are the same for every reader: view_state changes the words, not the counts."""
+    """The operating plants: working normally, handled (a ticket of the same kind is open), a fault (review) or
+    no data (quiet) without one, not connected. The numbers are the same for every reader: view_state changes the words, not the counts."""
     comm = {x["site_code"] for x in tks if x["sla_class"].startswith("COMM")}
     fault = {x["site_code"] for x in tks if not x["sla_class"].startswith("COMM") and x["sla_class"] != "OTHER"}
-    out = {"ok": 0, "handled": 0, "review": 0, "off": 0}
+    out = {"ok": 0, "handled": 0, "review": 0, "quiet": 0, "off": 0}
     for s in rg.operating:
         st = lv[s.code].status
         if st in QUIET_STATUS + FAULT_STATUS:
-            out["handled" if s.code in (comm if st in QUIET_STATUS else fault) else "review"] += 1
+            quiet = st in QUIET_STATUS
+            out["handled" if s.code in (comm if quiet else fault) else "quiet" if quiet else "review"] += 1
         else:
             out["off" if st == "not_connected" else "ok"] += 1
     return out
@@ -1039,7 +1040,9 @@ def service_card(rg: R.Registry, lv: Dict[str, M.LiveState], c, tks: List, order
         out += line(UI.TEAL, one(n["handled"], "plant being handled by ARGIA, with an open ticket", "plants being handled by ARGIA, with an open ticket",
                                  "planta atendida por ARGIA, con ticket abierto", "plantas atendidas por ARGIA, con ticket abierto"))
     if n["review"]:
-        out += line(UI.AMBER, one(n["review"], "plant under review by ARGIA", "plants under review by ARGIA", "planta en revisión por ARGIA", "plantas en revisión por ARGIA"))
+        out += line(UI.AMBER, one(n["review"], "plant needs attention", "plants need attention", "planta requiere atención", "plantas requieren atención"))
+    if n["quiet"]:
+        out += line("#b9c2c0", one(n["quiet"], "plant not sending data", "plants not sending data", "planta no envía datos", "plantas no envían datos"))
     if n["off"]:
         out += line("#b9c2c0", one(n["off"], "plant not connected yet", "plants not connected yet", "planta aún sin conexión", "plantas aún sin conexión"))
     left, late = [], 0

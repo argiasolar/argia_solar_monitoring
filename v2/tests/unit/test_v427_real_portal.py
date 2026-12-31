@@ -104,7 +104,7 @@ def test_prologis_sees_the_high_level_picture_only(env):
         t = re.sub(r"<script.*?</script>", "", h, flags=re.S)
         for w in ("Inverter fault", "Not producing", "Communication loss", "inverter_4", "Open alarms in Hark", 'href="/alarms/"', "live alerts"):
             assert w not in t, w
-    assert "ARGIA is checking" in one and "No data" in lst and "Weather at the plants" in home and "The plants now" in home
+    assert "Needs attention" in one and "No data" in lst and "Weather at the plants" in home and "The plants now" in home
     assert '"inverter_fault", "' not in _get(cl, "/map/").split("var P=")[1].split("];")[0]
     assert 'href="/sites/meters/"' not in lst and 'href="/sites/TST001/strings"' not in one
     for u in ("/alarms/", "/alarms/review", "/sites/meters/", "/sites/meters/energy.csv", "/sites/TST001/strings"):

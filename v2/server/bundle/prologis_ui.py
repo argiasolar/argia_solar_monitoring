@@ -212,7 +212,7 @@ def status_pill(status: str, t: T) -> str:
          # v427: measured plants
          "not_producing": ("s-bad", t("Not producing", "Sin producir")),
          "limited": ("s-off", t("Nothing to feed", "Sin consumo")),
-         "review": ("s-warn", t("ARGIA is checking", "ARGIA revisando")),
+         "review": ("s-warn", t("Needs attention", "Requiere atención")),
          "no_data": ("s-off", t("No data", "Sin datos")),
          "not_connected": ("s-off", t("Not connected yet", "Aún sin conexión")),
          "pre_pto": ("s-info", t("Before PTO", "Antes de PTO"))}

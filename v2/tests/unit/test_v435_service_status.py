@@ -23,13 +23,13 @@ def _ticket(env, site, cls, **k):
 
 def test_handled_only_with_a_ticket_of_the_same_kind(env):           # noqa: F811
     cl = _in(env, "operator")
-    assert "2 plants under review by ARGIA" in _card(cl) and "being handled" not in _card(cl)       # TST001 a fault, TST002 silent
+    assert "1 plant needs attention" in _card(cl) and "1 plant not sending data" in _card(cl) and "being handled" not in _card(cl)       # TST001 a fault, TST002 silent
     _ticket(env, "TST002", "OTHER")                                   # scheduling a visit is not handling the silence
     _ticket(env, "TST001", "COMM_1", needs_approval=True)             # nor is a communication ticket the dead inverter
-    assert "2 plants under review by ARGIA" in _card(cl)
+    assert "1 plant needs attention" in _card(cl) and "1 plant not sending data" in _card(cl)
     _ticket(env, "TST002", "COMM_1")
     t = _card(cl)
-    assert "1 plant being handled by ARGIA, with an open ticket" in t and "1 plant under review by ARGIA" in t
+    assert "1 plant being handled by ARGIA, with an open ticket" in t and "1 plant needs attention" in t and "not sending data" not in t
 
 
 def test_every_reader_gets_the_same_numbers_and_no_fault_words(env):  # noqa: F811
@@ -48,4 +48,4 @@ def test_every_reader_gets_the_same_numbers_and_no_fault_words(env):  # noqa: F8
 def test_nothing_to_decide_says_so(env):                             # noqa: F811
     cl = _in(env, "manager")
     assert "Nothing needs your approval." in _card(cl)
-    assert "Nada requiere su aprobaci\u00f3n." in _card(cl, "es") and "plantas en revisi\u00f3n por ARGIA" in _card(cl, "es")
+    assert "Nada requiere su aprobaci\u00f3n." in _card(cl, "es") and "1 planta requiere atenci\u00f3n" in _card(cl, "es")

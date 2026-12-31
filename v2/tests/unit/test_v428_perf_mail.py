@@ -88,7 +88,7 @@ def test_the_page_is_high_level(db):
     for h in (PM.page(d, "https://p.test", ME), PM.text(d, "https://p.test", ME)):
         for w in ("inverter_4", "Inverter fault", "Not producing", "None", "nan", "DEMO", "SAMPLE", chr(0x2013), chr(0x2014)):
             assert w not in h, w
-        assert "ARGIA is checking" in h and "Not connected yet" in h and ME in h
+        assert "Needs attention" in h and "Not connected yet" in h and ME in h
     assert "Test phase" not in PM.page(d, "https://p.test") and "<script" not in PM.page(d, "https://p.test")
     assert f"{d['kwh'] / 1000:.1f} MWh" in PM.subject(d)
 

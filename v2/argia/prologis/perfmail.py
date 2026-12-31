@@ -2,7 +2,7 @@
 
 Tomasz, 28 Dec 2026: Prologis is "mainly interested in daily performance emails, and reports once a month", at a very
 high level: weather, generation, performance. One e-mail each morning about the day before: the portfolio, the cities
-and every operating plant. No fault details: a plant that needs attention reads "ARGIA is checking"; the details are in
+and every operating plant. No fault details: a plant that needs attention reads "Needs attention"; the details are in
 the alarm digest, which is for ARGIA.
 
 Only from measured data (argia.prologis.measured). While the setting ``mail_only_to`` is set, every message of the
@@ -20,7 +20,7 @@ from argia.prologis import metering as M
 from argia.prologis import places as PL
 
 DEEP, TEAL, INK, MUTED, LINE = "#1B4D4A", "#23B2A9", "#14211f", "#6b7a78", "#e2e7e6"
-STATUS = {"ok": ("Producing", "#e8f5e0", "#3f7a1c"), "checking": ("ARGIA is checking", "#fdf0dc", "#8a5a10"),
+STATUS = {"ok": ("Producing", "#e8f5e0", "#3f7a1c"), "checking": ("Needs attention", "#fdf0dc", "#8a5a10"),
           "partial": ("Partial data", "#eceff1", "#55615f"), "no_data": ("No data", "#eceff1", "#55615f"), "not_connected": ("Not connected yet", "#eceff1", "#55615f")}
 AVAIL_OK = 0.90                      # below this share of the sunny readings the day needs a look
 STALE_H = 2.0

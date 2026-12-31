@@ -140,9 +140,12 @@ def page(d: Dict, base_url: str) -> str:
     td = f"padding:6px 8px;border-bottom:1px solid {LINE};font-size:13px;vertical-align:top"
     link = lambda r: f'<a href="{e(base_url)}/sites/{e(r["code"])}/" style="color:{DEEP};text-decoration:none"><b>{e(r["site"])}</b></a>'      # noqa: E731
 
+    def of_group(r):                                              # its own function: Python 3.11 allows no nested quotes in an f-string
+        return f'<div style=font-size:11px;color:{MUTED}>{e(LABEL[r["group"]])}</div>'
+
     def table(rs, tag=False):
         return '<table width="100%" cellpadding="0" cellspacing="0">' + "".join(
-            f'<tr><td width="38%" style="{td}">{link(r)}</td><td style="{td}">{e(r["text"])}{f"<div style=font-size:11px;color:{MUTED}>{e(LABEL[r["group"]])}</div>" if tag else ""}</td></tr>' for r in rs) + "</table>"
+            f'<tr><td width="38%" style="{td}">{link(r)}</td><td style="{td}">{e(r["text"])}{of_group(r) if tag else ""}</td></tr>' for r in rs) + "</table>"
 
     def branches(rows):
         out = ""

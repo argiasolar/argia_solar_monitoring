@@ -26,7 +26,7 @@ import json
 import os
 import sqlite3
 import zlib
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from argia.prologis import hark as H
 from argia.prologis import metering as M
@@ -44,6 +44,9 @@ LATE_SLOT = 21 * 12                # a counter read after 21:00 is the end of th
 
 def _ok(v: float) -> bool:
     return v == v
+
+
+HHMM = tuple(H.slot_hhmm(i) for i in range(H.SLOTS))
 
 
 def _avg(vals: Sequence[float]) -> Optional[float]:
@@ -269,6 +272,77 @@ def derive(c, sites: Sequence, touched: Dict[str, set], now: float) -> int:
     return n
 
 
+# ------------------------------------------------------------------ what a plant should have made (v433, v438)
+def _sun_ok(r) -> bool:
+    """The day has a sun measurement that can be used."""
+    return r["irr"] is not None and not r["irr_check"]
+
+
+def _comparable(site, r, skip: Sequence[str]) -> bool:
+    """The one rule for which plant-days are held against the sun: never a plant without a size or inverters in Hark, one in
+    ``skip``, or a day with a limited output."""
+    return bool(site.kwp) and r["inverters"] not in (None, "", "[]") and site.code not in skip and (r["limited"] or 0.0) < LIMITED_DAY
+
+
+def _expected(site, sun: float) -> float:
+    """kW from kW/m2, or kWh from kWh/m2."""
+    return site.kwp * M.PR_TARGET * sun
+
+
+def _with_neighbours(sites: Sequence, sun_sites: Sequence, city) -> Dict[str, object]:
+    """The plants to read: ``sites``, and those of ``sun_sites`` in the same cities, whose sun may stand in."""
+    towns = {city(s) for s in sites}
+    return {s.code: s for s in [*(x for x in sun_sites if city(x) in towns), *sites]}
+
+
+def _compared(sites: Sequence, codes: Dict[str, bool]) -> Dict:
+    """``codes``: the compared plants, True where the city's sun stood in for their own."""
+    return {"compared": len(codes), "estimated": sum(codes.values()), "kwp": sum(s.kwp for s in sites if s.code in codes)}
+
+
+def _day_slots(sites: Sequence, every: Dict[str, object], rows: Dict[str, sqlite3.Row], day: dt.date, cut: int, city, skip: Sequence[str]) -> Dict:
+    """One day of Measured.portfolio_today from its rows; ``cut``: where the readings of the plants stop being complete."""
+    ser = {k: json.loads(zlib.decompress(r["series"])) for k, r in rows.items() if r["series"]}
+    good = {k for k in ser if _sun_ok(rows[k])}
+    town: Dict[str, List[Optional[float]]] = {}
+    for ct in {city(s) for s in sites if s.code in ser and (s.code not in good or None in ser[s.code][1])}:      # only where a sun is missing
+        of = [ser[k][1] for k in sorted(good) if city(every[k]) == ct]
+        town[ct] = [_avg([v[i] for v in of if v[i] is not None]) for i in range(H.SLOTS)]
+    end = max(0, min(H.SLOTS, (cut - H.day_start(day)) // H.SLOT))
+    shown = [i for i in range(end) if "05:30" <= HHMM[i] <= "20:00"]
+    end = shown[-1] + 1 if shown else 0
+    tot: List[Optional[float]] = [None] * H.SLOTS
+    exp: List[Optional[float]] = [None] * H.SLOTS                     # the compared plants' expected power
+    rest, cum = [0.0] * H.SLOTS, [0.0] * H.SLOTS
+    real = want = 0.0
+    codes: Dict[str, bool] = {}
+    for s in sites:
+        if s.code not in ser:
+            continue
+        kw, own = ser[s.code]
+        avg = town.get(city(s))
+        sun = avg if s.code not in good else own if avg is None else [a if a is not None else b for a, b in zip(own, avg)]
+        # the counter's energy of the day, spread as the power went: its end is the "energy today" of the page
+        whole = sum(max(0.0, v) for v in kw if v is not None)
+        f = (rows[s.code]["kwh"] or 0.0) / whole if whole > 0 else 0.0
+        run, judge = 0.0, _comparable(s, rows[s.code], skip)
+        for i, v in enumerate(kw[:end]):
+            step = f * max(0.0, v or 0.0)
+            run += step
+            cum[i] += run
+            if v is not None:
+                tot[i] = (tot[i] or 0.0) + v
+            if judge and sun[i] is not None:
+                e = _expected(s, max(0.0, sun[i]) / 1000.0)
+                exp[i] = (exp[i] or 0.0) + e
+                real, want = real + step, want + e / 12.0
+                codes[s.code] = s.code not in good
+            else:
+                rest[i] += v or 0.0
+    slots = [(HHMM[i], None if tot[i] is None else round(tot[i], 1), round(cum[i], 1), None if exp[i] is None else round(exp[i] + rest[i], 1)) for i in shown]
+    return dict(_compared(sites, codes), slots=slots, kwh=round(real, 1), expected_kwh=round(want, 1), codes=codes)
+
+
 # ------------------------------------------------------------------ what the platform asks
 class Measured:
     """The metering answers from the store (read-only). One instance per process; a connection per call is cheap."""
@@ -383,57 +457,27 @@ class Measured:
 
         Expected = the measured sun x the whole plant's kWp x PR_TARGET: every inverter counts, producing or not, sending
         data or not (Roberto, 30 Dec 2026), so a plant that goes silent is still expected to produce. Where the plant's own
-        sun is missing it takes the average of its city (``city(site)``, over ``sun_sites``). Not compared: a plant that is
-        not in Hark, one without any sun in its city, one in ``skip`` or with a limited output. In the expected curve these
-        stand at their real power, so the distance between the two curves is only what the compared plants miss."""
-        every = {s.code: s for s in [*sun_sites, *sites]}
-        if not every:
-            return {"slots": [], "kwh": 0.0, "expected_kwh": 0.0, "kwp": 0.0, "compared": 0, "estimated": 0, "codes": {}}
+        sun is missing it takes the average of its city (``city(site)``, over ``sun_sites``). Not compared: see _comparable. In
+        the expected curve these stand at their real power, so the distance between the two curves is only what the compared
+        plants miss."""
+        if not sites and not sun_sites:
+            return dict(_compared((), {}), slots=[], kwh=0.0, expected_kwh=0.0, codes={})
+        every = _with_neighbours(sites, sun_sites, city)
+        rows, cut = self._plant_days(every, day, day, series=True)
+        return _day_slots(sites, every, rows.get(day.isoformat(), {}), day, cut, city, skip)
+
+    def _plant_days(self, codes: Iterable[str], a: dt.date, b: dt.date, series: bool) -> Tuple[Dict[str, Dict[str, sqlite3.Row]], int]:
+        """({day: {plant: its pl_day row}} of a..b, the time up to which the readings are complete), read in one go."""
+        codes, out = list(codes), {}
         c = self._c()
         try:
-            rows = {r["code"]: r for r in c.execute(
-                f"SELECT code, kwh, irr, irr_check, limited, inverters, series FROM pl_day WHERE day=? AND code IN ({','.join('?' * len(every))})", (day.isoformat(), *every))}
+            cut = int(H.meta(c, "refresh_ts") or H.meta(c, "derived_ts") or 0)
+            for r in c.execute(f"SELECT code, day, kwh, irr, irr_check, limited, inverters{', series' if series else ''} FROM pl_day "
+                               f"WHERE day>=? AND day<=? AND code IN ({','.join('?' * len(codes))})", (a.isoformat(), b.isoformat(), *codes)) if codes else ():
+                out.setdefault(r["day"], {})[r["code"]] = r
         finally:
             c.close()
-        ser = {k: json.loads(zlib.decompress(r["series"])) for k, r in rows.items() if r["series"]}
-        good = {k for k in ser if rows[k]["irr"] is not None and not rows[k]["irr_check"]}
-        town: Dict[str, List[Optional[float]]] = {}
-        for ct in {city(s) for s in sites}:
-            of = [ser[k][1] for k in good if city(every[k]) == ct]
-            town[ct] = [_avg([v[i] for v in of if v[i] is not None]) for i in range(H.SLOTS)]
-        at = {H.slot_hhmm(i): i for i in range(H.SLOTS)}
-        line = self.portfolio_series([s.code for s in sites], day)
-        end = at[line[-1][0]] + 1 if line else 0
-        exp: List[Optional[float]] = [None] * H.SLOTS                 # the compared plants' expected power
-        rest, cum = [0.0] * H.SLOTS, [0.0] * H.SLOTS
-        real = want = kwp = 0.0
-        compared = estimated = 0
-        codes: Dict[str, bool] = {}                                   # the compared plants: with the city's sun?
-        for s in sites:
-            if s.code not in ser:
-                continue
-            kw, avg = ser[s.code][0], town[city(s)]
-            sun = [a if a is not None else b for a, b in zip(ser[s.code][1], avg)] if s.code in good else avg
-            # the counter's energy of the day, spread as the power went: its end is the "energy today" of the page
-            whole = sum(max(0.0, v) for v in kw if v is not None)
-            f = (rows[s.code]["kwh"] or 0.0) / whole if whole > 0 else 0.0
-            run, hit = 0.0, False
-            judge = bool(s.kwp) and json.loads(rows[s.code]["inverters"] or "[]") and s.code not in skip and (rows[s.code]["limited"] or 0.0) < LIMITED_DAY
-            for i, v in enumerate(kw[:end]):
-                step = f * max(0.0, v or 0.0)
-                run += step
-                cum[i] += run
-                if judge and sun[i] is not None:
-                    e = s.kwp * M.PR_TARGET * max(0.0, sun[i]) / 1000.0
-                    exp[i] = (exp[i] or 0.0) + e
-                    real, want, hit = real + step, want + e / 12.0, True
-                else:
-                    rest[i] += v or 0.0
-            compared, estimated = compared + hit, estimated + (hit and s.code not in good)
-            kwp += s.kwp if hit else 0.0
-            codes.update({s.code: s.code not in good} if hit else {})
-        slots = [(t, v, round(cum[at[t]], 1), None if exp[at[t]] is None else round(exp[at[t]] + rest[at[t]], 1)) for t, v in line]
-        return {"slots": slots, "kwh": round(real, 1), "expected_kwh": round(want, 1), "kwp": kwp, "compared": compared, "estimated": estimated, "codes": codes}
+        return out, cut
 
     def power_span(self, sites: Sequence, a: dt.date, b: dt.date, minutes: int, sun_sites: Sequence, city, skip: Sequence[str] = ()) -> Dict:
         """portfolio_today for the days a..b in steps of ``minutes``: [(day, minute of the day, mean kW, kWh since the
@@ -441,9 +485,11 @@ class Measured:
         out: List[Tuple[dt.date, int, Optional[float], float, Optional[float]]] = []
         got, base = {"kwh": 0.0, "expected_kwh": 0.0}, 0.0
         codes: Dict[str, bool] = {}
+        every = _with_neighbours(sites, sun_sites, city)
+        rows, cut = self._plant_days(every, a, b, series=True)
         for k in range((b - a).days + 1):
             day = a + dt.timedelta(days=k)
-            d = self.portfolio_today(sites, day, sun_sites, city, skip)
+            d = _day_slots(sites, every, rows.get(day.isoformat(), {}), day, cut, city, skip)
             bins: Dict[int, List] = {}
             for x in d["slots"]:
                 m = int(x[0][:2]) * 60 + int(x[0][3:])
@@ -456,29 +502,21 @@ class Measured:
                 got[f] += d[f]
             for c, est in d["codes"].items():
                 codes[c] = codes.get(c, False) or est
-        return dict(got, points=out, total=base, compared=len(codes), estimated=sum(codes.values()),
-                    kwp=sum(s.kwp for s in sites if s.code in codes))
+        return dict(got, points=out, total=base, **_compared(sites, codes))
 
     def energy_span(self, sites: Sequence, a: dt.date, b: dt.date, per: str, sun_sites: Sequence, city, skip: Sequence[str] = ()) -> Dict:
         """The energy of a..b per day, month or year (``per``: d, m, y): [(first day, kWh or None, expected kWh or None)].
         Expected as in portfolio_today, from the day's measured sun (own sensor, else the average of the city)."""
-        every = {s.code: s for s in [*sun_sites, *sites]}
         first = {"d": lambda d: d, "m": lambda d: d.replace(day=1), "y": lambda d: d.replace(month=1, day=1)}[per]
-        rows: Dict[str, Dict[str, sqlite3.Row]] = {}
-        c = self._c()
-        try:
-            for r in c.execute(f"SELECT code, day, kwh, irr, irr_check, limited, inverters FROM pl_day WHERE day>=? AND day<=? AND code IN ({','.join('?' * len(every))})",
-                               (a.isoformat(), b.isoformat(), *every)) if every else ():
-                rows.setdefault(r["day"], {})[r["code"]] = r
-        finally:
-            c.close()
+        every = _with_neighbours(sites, sun_sites, city)
+        rows, _cut = self._plant_days(every, a, b, series=False)
         bins: Dict[dt.date, List[Optional[float]]] = {}
         codes: Dict[str, bool] = {}
         real = want = 0.0
         for k in range((b - a).days + 1):
             day = a + dt.timedelta(days=k)
             of, z = rows.get(day.isoformat(), {}), bins.setdefault(first(day), [None, None, 0.0])      # kWh, expected, kWh of the plants not compared
-            sun = {x: r["irr"] for x, r in of.items() if r["irr"] is not None and not r["irr_check"]}
+            sun = {x: r["irr"] for x, r in of.items() if _sun_ok(r)}
             for s in sites:
                 r = of.get(s.code)
                 if r is None:
@@ -488,16 +526,15 @@ class Measured:
                 irr = sun.get(s.code)
                 if irr is None:
                     irr = _avg([v for x, v in sun.items() if city(every[x]) == city(s)])
-                if irr is None or not s.kwp or s.code in skip or r["limited"] >= LIMITED_DAY or not json.loads(r["inverters"] or "[]"):
+                if irr is None or not _comparable(s, r, skip):
                     z[2] += r["kwh"] or 0.0
                     continue
-                e = s.kwp * M.PR_TARGET * irr
+                e = _expected(s, irr)
                 z[1] = (z[1] or 0.0) + e
                 real, want = real + (r["kwh"] or 0.0), want + e
                 codes[s.code] = codes.get(s.code, False) or s.code not in sun
         pts = [(d, v, None if e is None else e + rest) for d, (v, e, rest) in sorted(bins.items())]
-        return {"points": pts, "total": sum(v or 0.0 for _, v, _e in pts), "kwh": real, "expected_kwh": want, "compared": len(codes),
-                "estimated": sum(codes.values()), "kwp": sum(s.kwp for s in sites if s.code in codes)}
+        return dict(_compared(sites, codes), points=pts, total=sum(v or 0.0 for _, v, _e in pts), kwh=real, expected_kwh=want)
 
     def inverters(self, code: str, day: dt.date) -> List[Dict]:
         c = self._c()

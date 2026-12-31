@@ -1753,24 +1753,23 @@ def site_page(code):
     n_tk = sum(1 for z in open_tickets(c) if z["site_code"] == s.code)
     n_ord = sum(1 for z in S.open_orders(c) if z["site_code"] == s.code)
     stats = M.site_stats([s if s.operating or not show else dataclasses.replace(s, status="operating")], now)      # before PTO, but already measured
-    yest = M.history(s, now.date() - dt.timedelta(days=1), 1, i, len(op)) if show else []
+    h = M.history(s, now.date() - dt.timedelta(days=1), 30, i, len(op)) if show else []
     hero = (f'<div class="hero"><div class="glow"></div><div class="k">{UI.e(" · ".join(z.name for z in way[1:-1]))}</div><h1>{UI.e(s.name)}</h1>'
             f'<div class="sub">{demo_tag(tt)} {UI.status_pill(x.status, tt)} {now.strftime("%d %b %Y %H:%M")} · {UI.num(s.kwp, 1) + " kWp" if s.kwp else tt("kWp to confirm", "kWp por confirmar")}'
             f'{" · " + tt("last reading", "última lectura") + " " + x.last_seen if show and x.last_seen else ""}</div>'
-            f'{summary_kpis(stats, n_tk, n_ord, tt, now, plant=plant_says(s, x, yest[-1].kwh if yest else None, tt)) if show else ""}</div>')
+            f'{summary_kpis(stats, n_tk, n_ord, tt, now, plant=plant_says(s, x, h[-1].kwh if h else None, tt)) if show else ""}</div>')
     twins = way[-2] if way[-2].level == "building" else None                        # several systems on one roof: line by line with the sum
     lines = "" if twins is None else perf_table(twins, M.site_stats(twins.sites, now), {z.code: view_state(M.live(z, now)) for z in twins.sites},
                                                 {z.code: vv[z.code] for z in twins.sites if z.code in vv}, tt, on=s.code)
     if show:
-        r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(op))
-        h = M.history(s, now.date() - dt.timedelta(days=1), 30, i, len(op))
         if M.real():
             me = s if s.operating else dataclasses.replace(s, status="operating")
             sp, pick = page_span(now, f"/sites/{s.code}/", {}, tt)
             energy, curve = power_card_parts(dataclasses.replace(rg, sites=[me], projects=[]), rg, stats, {s.code: x}, now, tt, one=True, sp=sp)
-            title, pick, js = power_title(sp, False, tt), pick, UI.RANGE_JS
+            title, js = power_title(sp, False, tt), UI.RANGE_JS
         else:
             title, pick, js = tt("Power today", "Potencia hoy"), "", ""
+            r = M.day_result(s.code, s.lat, s.lon, s.kwp, now.date(), upto=now.time(), index=i, n_sites=len(op))
             energy, curve = "", UI.area_chart(r.series, unit="kW", tip=curve_tip(tt))
         m_ = M.summarize(s, h)
         # a plant that makes what the building uses is not late against the sun: no expected line, no amber
